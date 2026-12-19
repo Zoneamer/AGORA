@@ -42,6 +42,9 @@ import java.util.Scanner;
  * Pour démarrer plus simplement (approche agile) : une seule zone, un PanneauSolaire, un ChauffeEau,
  * un PrixFixe, aucune ligne. Le reste s'ajoute sans modifier cette structure.
  */
+
+//test
+
 public class Main {
 
     /**
