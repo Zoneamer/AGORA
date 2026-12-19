@@ -43,8 +43,6 @@ import java.util.Scanner;
  * un PrixFixe, aucune ligne. Le reste s'ajoute sans modifier cette structure.
  */
 
-//test
-
 public class Main {
 
     /**
