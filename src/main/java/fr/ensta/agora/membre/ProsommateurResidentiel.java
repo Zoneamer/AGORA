@@ -10,7 +10,10 @@ import fr.ensta.agora.commun.Montant;
  */
 public class ProsommateurResidentiel extends MembreCommunaute {
 
-    private int nombreOccupants;
+    /** Volume maximal échangeable par occupant et par pas, en kWh (valeur de départ, à ajuster). */
+    private static final double VOLUME_BASE_PAR_OCCUPANT_KWH = 5.0;
+
+    private final int nombreOccupants;
 
     /**
      * Crée un foyer. Le seuil de découvert est imposé par la catégorie (ex. 0 € : pas de découvert),
@@ -23,24 +26,29 @@ public class ProsommateurResidentiel extends MembreCommunaute {
      * @throws IllegalArgumentException si nombreOccupants < 1
      */
     public ProsommateurResidentiel(String id, String nom, Montant soldeInitial, int nombreOccupants) {
+        // Règle de la catégorie : un foyer n'a pas le droit au découvert (seuil à 0 €)
         super(id, nom, soldeInitial, Montant.zero());
-        // TODO : valider puis stocker nombreOccupants
+        if (nombreOccupants < 1) {
+            throw new IllegalArgumentException("Un foyer compte au moins 1 occupant (reçu : " + nombreOccupants + ")");
+        }
+        this.nombreOccupants = nombreOccupants;
     }
 
     /** Volume maximal par pas : valeur de base × nombreOccupants (valeur de base à décider, ex. 5 kWh). */
     @Override
     public double volumeMaxParPasKwh() {
-        throw new UnsupportedOperationException();
+        // Plus le foyer est grand, plus il peut échanger d'énergie sur un pas
+        return VOLUME_BASE_PAR_OCCUPANT_KWH * nombreOccupants;
     }
 
     /** @return "Résidentiel" */
     @Override
     public String categorie() {
-        throw new UnsupportedOperationException();
+        return "Résidentiel";
     }
 
     /** @return le nombre d'occupants du foyer */
     public int nombreOccupants() {
-        throw new UnsupportedOperationException();
+        return nombreOccupants;
     }
 }

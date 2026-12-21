@@ -11,9 +11,11 @@ import fr.ensta.agora.exception.SoldeInsuffisantException;
  */
 public class Compte {
 
-    private String proprietaireId;
+    // Ces deux champs ne changent jamais après la construction : final
+    private final String proprietaireId;
+    private final Montant seuilDecouvert; // solde minimal autorisé : négatif ou nul (ex. -50 €)
+    // Seul le solde évolue. Montant étant immuable, on remplace la référence à chaque opération.
     private Montant solde;
-    private Montant seuilDecouvert; // solde minimal autorisé : négatif ou nul (ex. -50 €)
 
     /**
      * Crée un compte.
@@ -25,7 +27,25 @@ public class Compte {
      *         ou si soldeInitial est sous le seuil
      */
     public Compte(String proprietaireId, Montant soldeInitial, Montant seuilDecouvert) {
-        // TODO : valider puis stocker
+        // 1. Aucun paramètre ne peut être absent
+        if (proprietaireId == null || proprietaireId.isBlank()) {
+            throw new IllegalArgumentException("L'identifiant du titulaire du compte est obligatoire");
+        }
+        if (soldeInitial == null || seuilDecouvert == null) {
+            throw new IllegalArgumentException("Le solde initial et le seuil de découvert sont obligatoires");
+        }
+        // 2. Le seuil est un solde MINIMAL : il doit être négatif ou nul
+        if (seuilDecouvert.compareTo(Montant.zero()) > 0) {
+            throw new IllegalArgumentException("Le seuil de découvert doit être négatif ou nul : " + seuilDecouvert);
+        }
+        // 3. On n'ouvre pas un compte qui est déjà sous son seuil
+        if (soldeInitial.compareTo(seuilDecouvert) < 0) {
+            throw new IllegalArgumentException("Le solde initial " + soldeInitial
+                    + " est inférieur au seuil de découvert " + seuilDecouvert);
+        }
+        this.proprietaireId = proprietaireId;
+        this.solde = soldeInitial;
+        this.seuilDecouvert = seuilDecouvert;
     }
 
     /**
@@ -35,7 +55,9 @@ public class Compte {
      * @throws IllegalArgumentException si montant est négatif
      */
     public void crediter(Montant montant) {
-        // TODO : solde = solde + montant
+        verifierMontant(montant);
+        // Un crédit ne peut jamais violer le seuil : pas d'autre vérification
+        solde = solde.ajouter(montant);
     }
 
     /**
@@ -47,7 +69,13 @@ public class Compte {
      * @throws IllegalArgumentException  si montant est négatif
      */
     public void debiter(Montant montant) throws SoldeInsuffisantException {
-        // TODO : vérifier puis solde = solde - montant
+        verifierMontant(montant);
+        Montant nouveauSolde = solde.soustraire(montant);
+        // On vérifie AVANT de modifier : si l'exception est levée, le compte reste intact
+        if (nouveauSolde.compareTo(seuilDecouvert) < 0) {
+            throw new SoldeInsuffisantException(proprietaireId, solde, montant, seuilDecouvert);
+        }
+        solde = nouveauSolde;
     }
 
     /**
@@ -57,21 +85,41 @@ public class Compte {
      * @return true si debiter(montant) réussirait
      */
     public boolean peutDebiter(Montant montant) {
-        throw new UnsupportedOperationException();
+        // Un montant absent ou négatif ferait lever IllegalArgumentException dans debiter : donc « non »
+        if (montant == null || montant.estNegatif()) {
+            return false;
+        }
+        return solde.soustraire(montant).compareTo(seuilDecouvert) >= 0;
     }
 
     /** @return le solde actuel (peut être négatif, dans la limite du seuil) */
     public Montant solde() {
-        throw new UnsupportedOperationException();
+        return solde;
     }
 
     /** @return le solde minimal autorisé */
     public Montant seuilDecouvert() {
-        throw new UnsupportedOperationException();
+        return seuilDecouvert;
     }
 
     /** @return ce qu'on peut encore dépenser : solde - seuilDecouvert */
     public Montant soldeDisponible() {
-        throw new UnsupportedOperationException();
+        // Ex. solde 20 €, seuil -50 € : on peut encore dépenser 70 €
+        return solde.soustraire(seuilDecouvert);
+    }
+
+    /**
+     * Contrôle commun à crediter et debiter (évite de dupliquer le code : règle DRY).
+     *
+     * @param montant le montant à vérifier
+     * @throws IllegalArgumentException s'il est absent ou négatif
+     */
+    private void verifierMontant(Montant montant) {
+        if (montant == null) {
+            throw new IllegalArgumentException("Le montant est obligatoire");
+        }
+        if (montant.estNegatif()) {
+            throw new IllegalArgumentException("Le montant ne peut pas être négatif : " + montant);
+        }
     }
 }

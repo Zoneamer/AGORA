@@ -4,14 +4,18 @@ import fr.ensta.agora.commun.Contrepartie;
 import fr.ensta.agora.commun.Montant;
 import fr.ensta.agora.commun.Negociable;
 import fr.ensta.agora.commun.Offre;
+import fr.ensta.agora.commun.TypeOrdre;
 import fr.ensta.agora.contrat.Contrat;
 import fr.ensta.agora.equipement.Equipement;
+import fr.ensta.agora.equipement.EquipementStockage;
+import fr.ensta.agora.equipement.Producteur;
 import fr.ensta.agora.exception.OffreInvalideException;
 import fr.ensta.agora.exception.SoldeInsuffisantException;
 import fr.ensta.agora.reseau.ConditionsEnvironnementales;
 import fr.ensta.agora.reseau.ZoneReseau;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -22,16 +26,24 @@ import java.util.List;
  * manuelles) ; il ne parle jamais au marché directement, c'est Agora qui récupère ses offres.
  * Classe abstraite : on instancie ProsommateurResidentiel ou ProsommateurProfessionnel.
  * Convention de signe : bilan = production - consommation, positif = surplus.
+ *
+ * Pas de equals/hashCode redéfinis volontairement : un membre est identifié par son objet
+ * (les identifiants sont uniques), ce qui suffit pour l'utiliser comme clé de Map.
  */
 public abstract class MembreCommunaute implements Contrepartie, Negociable {
 
-    private String id;
-    private String nom;
-    private Compte compte;
-    private Historique historique;
-    private List<Equipement> equipementsStandard; // producteurs et consommateurs
-    private List<fr.ensta.agora.equipement.EquipementStockage> stockages; // batteries, V2G (traitées à part)
-    private List<Offre> offresEnAttente;
+    // Attributs fixés à la construction : final (encapsulation, pas de modification accidentelle)
+    private final String id;
+    private final String nom;
+    private final Compte compte;           // composition : créé par le membre, n'existe pas sans lui
+    private final Historique historique;   // idem
+    // Les équipements sont rangés en deux listes pour que bilanNet n'ait jamais besoin de tester
+    // le type de chacun : le tri se fait UNE fois, à l'ajout (voir ajouterEquipement)
+    private final List<Equipement> equipementsStandard; // producteurs et consommateurs
+    private final List<EquipementStockage> stockages;   // batteries, V2G (traitées à part)
+    private final List<Offre> offresEnAttente;          // offres manuelles pas encore vues par Agora
+    private final List<Offre> offresAcceptees;          // propositions d'Agora acceptées par le membre
+    // Liens rattachés APRÈS la construction (le contrat et la zone n'existent pas encore au départ)
     private Contrat contrat;
     private ZoneReseau zone;
 
@@ -46,7 +58,21 @@ public abstract class MembreCommunaute implements Contrepartie, Negociable {
      * @throws IllegalArgumentException si un paramètre est invalide
      */
     protected MembreCommunaute(String id, String nom, Montant soldeInitial, Montant seuilDecouvert) {
-        // TODO : valider, créer Compte(id, soldeInitial, seuilDecouvert) et Historique, initialiser les listes
+        if (id == null || id.isBlank()) {
+            throw new IllegalArgumentException("L'identifiant du membre est obligatoire");
+        }
+        if (nom == null || nom.isBlank()) {
+            throw new IllegalArgumentException("Le nom du membre est obligatoire");
+        }
+        this.id = id;
+        this.nom = nom;
+        // Le Compte valide lui-même le solde initial et le seuil (il lève IllegalArgumentException)
+        this.compte = new Compte(id, soldeInitial, seuilDecouvert);
+        this.historique = new Historique();
+        this.equipementsStandard = new ArrayList<>();
+        this.stockages = new ArrayList<>();
+        this.offresEnAttente = new ArrayList<>();
+        this.offresAcceptees = new ArrayList<>();
     }
 
     /**
@@ -70,7 +96,22 @@ public abstract class MembreCommunaute implements Contrepartie, Negociable {
      * @throws IllegalArgumentException si equipement est null ou si son id existe déjà chez ce membre
      */
     public void ajouterEquipement(Equipement equipement) {
-        // TODO
+        if (equipement == null) {
+            throw new IllegalArgumentException("L'équipement à ajouter est absent");
+        }
+        // Unicité de l'id parmi TOUS les équipements du membre (standards et stockages)
+        for (Equipement existant : equipements()) {
+            if (existant.id().equals(equipement.id())) {
+                throw new IllegalArgumentException("Le membre " + id + " possède déjà un équipement d'id "
+                        + equipement.id());
+            }
+        }
+        // Seul endroit où l'on teste le type : à l'ajout, pas dans la boucle de simulation
+        if (equipement instanceof EquipementStockage stockage) {
+            stockages.add(stockage);
+        } else {
+            equipementsStandard.add(equipement);
+        }
     }
 
     /**
@@ -78,12 +119,21 @@ public abstract class MembreCommunaute implements Contrepartie, Negociable {
      * @return true si un équipement a été retiré
      */
     public boolean retirerEquipement(String idEquipement) {
-        throw new UnsupportedOperationException();
+        // removeIf renvoie true si au moins un élément a été supprimé ; les ids sont uniques,
+        // donc l'équipement est soit dans une liste, soit dans l'autre
+        boolean retire = equipementsStandard.removeIf(e -> e.id().equals(idEquipement));
+        if (!retire) {
+            retire = stockages.removeIf(s -> s.id().equals(idEquipement));
+        }
+        return retire;
     }
 
     /** @return une vue non modifiable de tous les équipements (standards puis stockages) */
     public List<Equipement> equipements() {
-        throw new UnsupportedOperationException();
+        List<Equipement> tous = new ArrayList<>(equipementsStandard);
+        tous.addAll(stockages);
+        // Copie immuable : l'appelant ne peut pas modifier nos listes internes
+        return List.copyOf(tous);
     }
 
     /**
@@ -95,27 +145,89 @@ public abstract class MembreCommunaute implements Contrepartie, Negociable {
      * ATTENTION : cette méthode modifie l'état des batteries et l'historique. Elle ne doit être
      * appelée qu'UNE SEULE FOIS par pas (par AgoraEnergie.collecterBilans).
      *
+     * Précision sur l'historique : il note la production et la consommation RÉELLES des équipements
+     * standard. Les charges et décharges de batterie n'y figurent pas : ce sont des déplacements
+     * d'énergie internes, les compter comme production gonflerait artificiellement le taux
+     * d'autoconsommation. Le bilan renvoyé, lui, tient compte du stockage.
+     *
      * @param conditions météo de la zone au début du pas
      * @param pas        durée du pas
      * @return le bilan résiduel en kWh, à transmettre au marché (positif = surplus à vendre)
+     * @throws IllegalArgumentException si conditions ou pas est null
      */
     public double bilanNet(ConditionsEnvironnementales conditions, Duration pas) {
-        throw new UnsupportedOperationException();
+        if (conditions == null) {
+            throw new IllegalArgumentException("Conditions environnementales absentes : "
+                    + "la météo de la zone n'a pas été définie (ZoneReseau.mettreAJourConditions)");
+        }
+        if (pas == null) {
+            throw new IllegalArgumentException("La durée du pas est obligatoire");
+        }
+
+        // Étape 1 : chaque équipement donne un bilan signé ; on sépare production et consommation
+        // sans jamais tester le type de l'équipement (polymorphisme : c'est bilan() qui sait)
+        double production = 0.0;
+        double consommation = 0.0;
+        for (Equipement equipement : equipementsStandard) {
+            double bilan = equipement.bilan(conditions, pas);
+            if (bilan >= 0) {
+                production += bilan;
+            } else {
+                consommation -= bilan; // bilan négatif : on ajoute sa valeur absolue
+            }
+        }
+
+        // Étape 2 : le stockage agit AVANT la création des ordres (choix d'architecture de l'équipe).
+        // Chaque batterie reçoit le bilan restant après la précédente : la première de la liste
+        // a donc la priorité (ordre d'ajout, à faire évoluer si on veut une autre règle).
+        double bilanResiduel = production - consommation;
+        for (EquipementStockage stockage : stockages) {
+            bilanResiduel = stockage.arbitrer(bilanResiduel, conditions, pas);
+        }
+
+        // Étape 3 : trace du pas pour les indicateurs et l'affichage
+        historique.enregistrer(conditions.instant(), production, consommation);
+        return bilanResiduel;
     }
 
     // ----- Negociable -----
 
     /**
      * Dépose une offre manuelle, mise en attente jusqu'au prochain pas (Agora la convertit en Ordre).
-     * Refuse l'offre si son type est inconnu, si sa quantité dépasse volumeMaxParPasKwh(),
-     * ou (pour une vente) si elle excède ce que les équipements peuvent produire.
+     * Refuse l'offre si le membre n'a pas de contrat, si sa quantité dépasse volumeMaxParPasKwh(),
+     * ou (pour une vente) si le membre ne possède aucun équipement capable de produire.
+     * La comparaison fine avec la production réelle du pas n'est pas faite ici : cette méthode
+     * ne connaît ni la durée du pas ni la météo. Elle se fait côté Agora, qui dispose du bilan.
      *
      * @param offre l'offre à proposer
      * @throws OffreInvalideException si l'offre est incohérente pour ce membre
      */
     @Override
     public void proposerOffre(Offre offre) throws OffreInvalideException {
-        throw new UnsupportedOperationException();
+        if (offre == null) {
+            throw new OffreInvalideException("Aucune offre fournie");
+        }
+        if (offre.type() == null) {
+            throw new OffreInvalideException("Le sens de l'offre (vente ou achat) est inconnu");
+        }
+        // Sans contrat, Agora ignorerait de toute façon l'offre : autant la refuser tout de suite
+        if (contrat == null) {
+            throw new OffreInvalideException("Le membre " + id + " n'a aucun contrat avec Agora");
+        }
+        // Plafond propre à la catégorie de membre (foyer ou professionnel)
+        if (offre.quantiteKwh() > volumeMaxParPasKwh()) {
+            throw new OffreInvalideException("Quantité " + offre.quantiteKwh() + " kWh supérieure au maximum de "
+                    + volumeMaxParPasKwh() + " kWh par pas pour ce membre");
+        }
+        // On ne peut pas vendre de l'énergie qu'on ne peut pas produire (ni stocker puis restituer)
+        if (offre.type() == TypeOrdre.OFFRE && !possedeUnProducteur()) {
+            throw new OffreInvalideException("Le membre " + id + " ne possède aucun équipement producteur : "
+                    + "il ne peut pas vendre d'énergie");
+        }
+        if (offresEnAttente.contains(offre)) {
+            throw new OffreInvalideException("Cette offre est déjà en attente");
+        }
+        offresEnAttente.add(offre);
     }
 
     /**
@@ -123,30 +235,49 @@ public abstract class MembreCommunaute implements Contrepartie, Negociable {
      * (c'est Transaction.accepter) : enregistre seulement l'accord de ce côté.
      *
      * @param offre la proposition acceptée
+     * @throws IllegalArgumentException si offre est null
      */
     @Override
     public void accepterOffre(Offre offre) {
-        // TODO
+        if (offre == null) {
+            throw new IllegalArgumentException("L'offre acceptée est absente");
+        }
+        // Pas de doublon : accepter deux fois la même proposition n'a aucun effet de plus
+        if (!offresAcceptees.contains(offre)) {
+            offresAcceptees.add(offre);
+        }
     }
 
     /**
      * Retire une offre en attente, non encore transformée en ordre.
+     * Sans effet si l'offre n'est pas (ou plus) en attente : retirer deux fois est inoffensif.
      *
      * @param offre l'offre à retirer
+     * @throws IllegalArgumentException si offre est null
      */
     @Override
     public void retirerOffre(Offre offre) {
-        // TODO
+        if (offre == null) {
+            throw new IllegalArgumentException("L'offre à retirer est absente");
+        }
+        offresEnAttente.remove(offre);
     }
 
-    /** @return une vue non modifiable des offres manuelles en attente */
+    /** @return une copie non modifiable des offres manuelles en attente */
     public List<Offre> offresEnAttente() {
-        throw new UnsupportedOperationException();
+        // Copie (et non vue) : Agora parcourt cette liste puis appelle viderOffresEnAttente().
+        // Avec une vue, ce vidage pendant le parcours provoquerait une ConcurrentModificationException.
+        return List.copyOf(offresEnAttente);
+    }
+
+    /** @return une copie non modifiable des propositions d'Agora acceptées par le membre */
+    public List<Offre> offresAcceptees() {
+        return List.copyOf(offresAcceptees);
     }
 
     /** Vide la liste des offres en attente ; appelé par AgoraEnergie.genererOrdres après conversion. */
     public void viderOffresEnAttente() {
-        // TODO
+        offresEnAttente.clear();
     }
 
     // ----- Contrepartie -----
@@ -154,36 +285,36 @@ public abstract class MembreCommunaute implements Contrepartie, Negociable {
     /** @return l'identifiant du membre */
     @Override
     public String identifiant() {
-        throw new UnsupportedOperationException();
+        return id;
     }
 
     /** Délègue à Compte.crediter. */
     @Override
     public void crediter(Montant montant) {
-        // TODO
+        compte.crediter(montant);
     }
 
     /** Délègue à Compte.debiter. */
     @Override
     public void debiter(Montant montant) throws SoldeInsuffisantException {
-        // TODO
+        compte.debiter(montant);
     }
 
     // ----- Liens et accesseurs -----
 
     /** @return le solde du compte (le Compte lui-même n'est pas exposé) */
     public Montant solde() {
-        throw new UnsupportedOperationException();
+        return compte.solde();
     }
 
     /** @return l'historique des relevés du membre */
     public Historique historique() {
-        throw new UnsupportedOperationException();
+        return historique;
     }
 
     /** @return le contrat du membre, ou null s'il n'en a pas encore */
     public Contrat contrat() {
-        throw new UnsupportedOperationException();
+        return contrat;
     }
 
     /**
@@ -193,26 +324,55 @@ public abstract class MembreCommunaute implements Contrepartie, Negociable {
      * @throws IllegalArgumentException si contrat est null ou ne désigne pas ce membre
      */
     public void setContrat(Contrat contrat) {
-        // TODO
+        if (contrat == null) {
+            throw new IllegalArgumentException("Le contrat est absent");
+        }
+        // Un membre ne peut pas se voir attribuer le contrat de quelqu'un d'autre
+        if (contrat.membre() != this) {
+            throw new IllegalArgumentException("Ce contrat ne désigne pas le membre " + id);
+        }
+        this.contrat = contrat;
     }
 
     /** @return la zone du membre, ou null s'il n'est pas encore rattaché */
     public ZoneReseau zone() {
-        throw new UnsupportedOperationException();
+        return zone;
     }
 
     /**
      * Mémorise la zone. Appelée par ZoneReseau.ajouterMembre : n'appelez pas cette méthode
-     * ailleurs, ajoutez plutôt le membre à la zone.
+     * ailleurs, ajoutez plutôt le membre à la zone. Accepte null, pour détacher le membre
+     * quand ZoneReseau.retirerMembre le retire.
      *
-     * @param zone la zone à laquelle le membre appartient
+     * @param zone la zone à laquelle le membre appartient (ou null)
      */
     public void definirZone(ZoneReseau zone) {
-        // TODO
+        this.zone = zone;
     }
 
     /** @return le nom affiché */
     public String nom() {
-        throw new UnsupportedOperationException();
+        return nom;
+    }
+
+    /** Affichage lisible pour la CLI et les logs, ex. « MEMBRE-01 - Foyer Dupont (Résidentiel) ». */
+    @Override
+    public String toString() {
+        return id + " - " + nom + " (" + categorie() + ")";
+    }
+
+    /**
+     * Indique si au moins un équipement peut injecter de l'énergie (producteur, batterie, V2G).
+     * Les stockages implémentent aussi Producteur, donc un seul test suffit.
+     *
+     * @return true si le membre peut vendre de l'énergie
+     */
+    private boolean possedeUnProducteur() {
+        for (Equipement equipement : equipements()) {
+            if (equipement instanceof Producteur) {
+                return true;
+            }
+        }
+        return false;
     }
 }
