@@ -5,6 +5,7 @@ import fr.ensta.agora.exception.OffreInvalideException;
 import fr.ensta.agora.reseau.ReseauElectrique;
 import fr.ensta.agora.reseau.ZoneReseau;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -18,8 +19,10 @@ import java.util.List;
 public class MarcheEnergie {
 
     private StrategieRepartition strategie;
-    private List<Ordre> offres;
-    private List<Ordre> demandes;
+    // Deux listes séparées : le filtrage par sens est immédiat. L'ordre d'insertion est conservé,
+    // ce qui donne aux stratégies un « ordre d'arrivée » fiable (ex. Proportionnelle).
+    private final List<Ordre> offres;
+    private final List<Ordre> demandes;
 
     /**
      * Crée un carnet vide.
@@ -28,7 +31,10 @@ public class MarcheEnergie {
      * @throws IllegalArgumentException si strategie est null
      */
     public MarcheEnergie(StrategieRepartition strategie) {
-        // TODO : stocker la stratégie, créer les deux listes
+        verifierStrategie(strategie);
+        this.strategie = strategie;
+        this.offres = new ArrayList<>();
+        this.demandes = new ArrayList<>();
     }
 
     /**
@@ -39,7 +45,17 @@ public class MarcheEnergie {
      *         est déjà dans le carnet
      */
     public void publier(Ordre ordre) throws OffreInvalideException {
-        throw new UnsupportedOperationException();
+        if (ordre == null) {
+            throw new OffreInvalideException("Aucun ordre à publier");
+        }
+        // Un ordre sans quantité restante n'a rien à apparier : le refuser évite d'encombrer le carnet
+        if (ordre.estSolde()) {
+            throw new OffreInvalideException("L'ordre " + ordre.id() + " est déjà soldé");
+        }
+        if (contientId(ordre.id())) {
+            throw new OffreInvalideException("Un ordre d'identifiant " + ordre.id() + " est déjà dans le carnet");
+        }
+        listeDuType(ordre.type()).add(ordre);
     }
 
     /**
@@ -49,7 +65,15 @@ public class MarcheEnergie {
      * @return true si un ordre a été retiré, false si l'identifiant est inconnu
      */
     public boolean annulerOrdre(String idOrdre) {
-        throw new UnsupportedOperationException();
+        if (idOrdre == null) {
+            return false;
+        }
+        // Les identifiants sont uniques : l'ordre est soit dans les offres, soit dans les demandes
+        boolean retire = offres.removeIf(o -> o.id().equals(idOrdre));
+        if (!retire) {
+            retire = demandes.removeIf(o -> o.id().equals(idOrdre));
+        }
+        return retire;
     }
 
     /**
@@ -60,9 +84,20 @@ public class MarcheEnergie {
      *
      * @param zone la zone à équilibrer
      * @return les transactions PROPOSEE créées (peut être vide)
+     * @throws IllegalArgumentException si zone est null
      */
     public List<Transaction> apparier(ZoneReseau zone) {
-        throw new UnsupportedOperationException();
+        if (zone == null) {
+            throw new IllegalArgumentException("La zone à équilibrer est obligatoire");
+        }
+        List<Ordre> offresZone = ordresNonSoldes(TypeOrdre.OFFRE, zone);
+        List<Ordre> demandesZone = ordresNonSoldes(TypeOrdre.DEMANDE, zone);
+        // Sans vendeur ou sans acheteur dans la zone, il n'y a rien à apparier : on n'appelle pas la stratégie
+        if (offresZone.isEmpty() || demandesZone.isEmpty()) {
+            return new ArrayList<>();
+        }
+        // reseau = null : à l'intérieur d'une zone, les pertes viennent de la zone, pas d'une ligne
+        return strategie.repartir(offresZone, demandesZone, null);
     }
 
     /**
@@ -72,9 +107,19 @@ public class MarcheEnergie {
      *
      * @param reseau le graphe des zones et des lignes
      * @return les transactions PROPOSEE créées (peut être vide)
+     * @throws IllegalArgumentException si reseau est null
      */
     public List<Transaction> apparierInterZones(ReseauElectrique reseau) {
-        throw new UnsupportedOperationException();
+        if (reseau == null) {
+            throw new IllegalArgumentException("Le réseau est obligatoire pour apparier entre zones");
+        }
+        // zone = null : on prend les ordres de toutes les zones (seuls les non soldés, donc les restes du niveau 1)
+        List<Ordre> toutesOffres = ordresNonSoldes(TypeOrdre.OFFRE, null);
+        List<Ordre> toutesDemandes = ordresNonSoldes(TypeOrdre.DEMANDE, null);
+        if (toutesOffres.isEmpty() || toutesDemandes.isEmpty()) {
+            return new ArrayList<>();
+        }
+        return strategie.repartir(toutesOffres, toutesDemandes, reseau);
     }
 
     /**
@@ -82,7 +127,10 @@ public class MarcheEnergie {
      *         soldés ou non, pour l'affichage et les tests
      */
     public List<Ordre> carnet() {
-        throw new UnsupportedOperationException();
+        List<Ordre> tous = new ArrayList<>(offres);
+        tous.addAll(demandes);
+        // Copie immuable : l'appelant ne peut pas modifier le carnet de l'extérieur
+        return List.copyOf(tous);
     }
 
     /**
@@ -91,7 +139,7 @@ public class MarcheEnergie {
      * @return les offres dont quantiteRestante > 0 (à racheter par Agora)
      */
     public List<Ordre> offresRestantes() {
-        throw new UnsupportedOperationException();
+        return ordresNonSoldes(TypeOrdre.OFFRE, null);
     }
 
     /**
@@ -100,7 +148,7 @@ public class MarcheEnergie {
      * @return les demandes dont quantiteRestante > 0 (à servir par EDF)
      */
     public List<Ordre> demandesRestantes() {
-        throw new UnsupportedOperationException();
+        return ordresNonSoldes(TypeOrdre.DEMANDE, null);
     }
 
     /**
@@ -108,7 +156,8 @@ public class MarcheEnergie {
      * qu'ils soient soldés ou non.
      */
     public void viderCarnet() {
-        // TODO
+        offres.clear();
+        demandes.clear();
     }
 
     /**
@@ -119,14 +168,15 @@ public class MarcheEnergie {
      * @throws IllegalArgumentException si strategie est null
      */
     public void changerStrategie(StrategieRepartition strategie) {
-        // TODO
+        verifierStrategie(strategie);
+        this.strategie = strategie;
     }
 
     /**
      * @return la stratégie actuellement utilisée
      */
     public StrategieRepartition strategie() {
-        throw new UnsupportedOperationException();
+        return strategie;
     }
 
     /**
@@ -138,6 +188,48 @@ public class MarcheEnergie {
      * @return la liste filtrée
      */
     private List<Ordre> ordresNonSoldes(TypeOrdre type, ZoneReseau zone) {
-        throw new UnsupportedOperationException();
+        // Résultat dans une NOUVELLE liste : la stratégie peut la parcourir pendant qu'elle consomme
+        // les ordres, sans toucher au carnet lui-même
+        List<Ordre> resultat = new ArrayList<>();
+        for (Ordre ordre : listeDuType(type)) {
+            // Comparaison de zones par identité : chaque zone est un objet unique du réseau
+            boolean bonneZone = (zone == null) || ordre.zone() == zone;
+            if (!ordre.estSolde() && bonneZone) {
+                resultat.add(ordre);
+            }
+        }
+        return resultat;
+    }
+
+    /**
+     * @param type OFFRE ou DEMANDE
+     * @return la liste interne correspondante (jamais exposée à l'extérieur)
+     */
+    private List<Ordre> listeDuType(TypeOrdre type) {
+        if (type == null) {
+            throw new IllegalArgumentException("Le sens de l'ordre est obligatoire");
+        }
+        return (type == TypeOrdre.OFFRE) ? offres : demandes;
+    }
+
+    /**
+     * @param id identifiant recherché
+     * @return true si un ordre (offre ou demande) porte déjà cet identifiant
+     */
+    private boolean contientId(String id) {
+        return offres.stream().anyMatch(o -> o.id().equals(id))
+                || demandes.stream().anyMatch(o -> o.id().equals(id));
+    }
+
+    /**
+     * Contrôle commun au constructeur et à changerStrategie (règle DRY).
+     *
+     * @param strategie la stratégie à vérifier
+     * @throws IllegalArgumentException si elle est null
+     */
+    private static void verifierStrategie(StrategieRepartition strategie) {
+        if (strategie == null) {
+            throw new IllegalArgumentException("La stratégie de répartition est obligatoire");
+        }
     }
 }

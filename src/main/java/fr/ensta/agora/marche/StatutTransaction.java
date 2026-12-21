@@ -26,13 +26,22 @@ public enum StatutTransaction {
      * @return true si le passage de this vers cible est autorisé
      */
     public boolean peutPasserA(StatutTransaction cible) {
-        throw new UnsupportedOperationException();
+        // Toute la table des transitions est ici, à un seul endroit : pour autoriser une nouvelle
+        // transition, on ne modifie que cette méthode (les classes qui changent de statut n'ont rien à savoir).
+        // Une cible null ne correspond à aucun cas : le résultat est false.
+        return switch (this) {
+            case PROPOSEE -> cible == ACCEPTEE || cible == EXECUTEE
+                    || cible == ANNULEE || cible == REJETEE_RESEAU;
+            case ACCEPTEE -> cible == EXECUTEE || cible == ANNULEE || cible == REJETEE_RESEAU;
+            // États terminaux : une fois atteints, plus aucun changement
+            case EXECUTEE, ANNULEE, REJETEE_RESEAU -> false;
+        };
     }
 
     /**
      * @return true pour EXECUTEE, ANNULEE et REJETEE_RESEAU (plus aucune transition possible)
      */
     public boolean estTerminal() {
-        throw new UnsupportedOperationException();
+        return this == EXECUTEE || this == ANNULEE || this == REJETEE_RESEAU;
     }
 }
