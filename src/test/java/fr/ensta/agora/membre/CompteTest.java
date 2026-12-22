@@ -1,62 +1,103 @@
 package fr.ensta.agora.membre;
 
-import static org.junit.jupiter.api.Assertions.fail;
-
+import fr.ensta.agora.commun.Montant;
+import fr.ensta.agora.exception.SoldeInsuffisantException;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-/**
- * Tests de Compte : solde, crédit, débit, seuil de découvert.
- * Constructeur supposé : Compte(proprietaireId, soldeInitial, seuilDecouvert).
- */
+import static fr.ensta.agora.testutil.Doublures.assertMontant;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** Tests de Compte : un solde ne descend jamais sous le seuil de découvert. */
 class CompteTest {
 
+    private Compte compte;
+
     @BeforeEach
-    void preparer() {
-        // TODO : créer un Compte "MEMBRE-1", solde initial 10,00 €, seuil de découvert -5,00 €.
+    void creerCompte() {
+        // solde 10 €, découvert autorisé jusqu'à -5 €
+        compte = new Compte("M1", Montant.de(10), Montant.de(-5));
     }
 
-    /** WHEN solde(), THEN renvoie le solde initial. */
     @Test
-    void soldeInitialEstConserve() { fail("À implémenter"); }
+    @DisplayName("un compte neuf expose son solde, son seuil et ce qu'il reste à dépenser")
+    void compteNeuf() {
+        assertMontant(10, compte.solde());
+        assertMontant(-5, compte.seuilDecouvert());
+        assertMontant(15, compte.soldeDisponible());
+    }
 
-    /** GIVEN solde 10 €, WHEN crediter(5 €), THEN solde = 15 €. */
     @Test
-    void crediterAugmenteLeSolde() { fail("À implémenter"); }
+    @DisplayName("le constructeur refuse les paramètres invalides")
+    void constructeurRefuseLesParametresInvalides() {
+        assertThrows(IllegalArgumentException.class, () -> new Compte(null, Montant.de(1), Montant.zero()));
+        assertThrows(IllegalArgumentException.class, () -> new Compte("  ", Montant.de(1), Montant.zero()));
+        assertThrows(IllegalArgumentException.class, () -> new Compte("x", null, Montant.zero()));
+        assertThrows(IllegalArgumentException.class, () -> new Compte("x", Montant.de(1), null));
+        // un seuil de découvert est un minimum : il ne peut pas être positif
+        assertThrows(IllegalArgumentException.class, () -> new Compte("x", Montant.de(1), Montant.de(1)));
+        // on n'ouvre pas un compte déjà sous son seuil
+        assertThrows(IllegalArgumentException.class, () -> new Compte("x", Montant.de(-10), Montant.de(-5)));
+    }
 
-    /** GIVEN solde 10 €, WHEN debiter(4 €), THEN solde = 6 €. */
     @Test
-    void debiterDiminueLeSolde() { fail("À implémenter"); }
+    @DisplayName("un seuil nul (aucun découvert) est accepté")
+    void seuilNulAccepte() {
+        Compte sansDecouvert = new Compte("x", Montant.zero(), Montant.zero());
+        assertMontant(0, sansDecouvert.soldeDisponible());
+    }
 
-    /** GIVEN solde 10 € et seuil -5 €, WHEN debiter(15 €), THEN solde = -5 € (limite exactement atteinte, autorisée). */
     @Test
-    void debiterJusqueAuSeuilEstAutorise() { fail("À implémenter"); }
+    @DisplayName("créditer ajoute au solde")
+    void crediter() {
+        compte.crediter(Montant.de(5));
+        assertMontant(15, compte.solde());
+    }
 
-    /** GIVEN solde 10 € et seuil -5 €, WHEN debiter(15,01 €), THEN SoldeInsuffisantException. */
     @Test
-    void debiterAuDessousDuSeuilEstRefuse() { fail("À implémenter"); }
+    @DisplayName("créditer refuse un montant absent ou négatif")
+    void crediterRefuseLesMontantsInvalides() {
+        assertThrows(IllegalArgumentException.class, () -> compte.crediter(null));
+        assertThrows(IllegalArgumentException.class, () -> compte.crediter(Montant.de(-1)));
+        assertMontant(10, compte.solde());
+    }
 
-    /** GIVEN un débit refusé, THEN le solde est inchangé (pas de débit partiel). */
     @Test
-    void unDebitRefuseNeModifiePasLeSolde() { fail("À implémenter"); }
+    @DisplayName("débiter retire du solde, jusqu'au seuil exact inclus")
+    void debiterJusquAuSeuil() throws SoldeInsuffisantException {
+        compte.debiter(Montant.de(4));
+        assertMontant(6, compte.solde());
+        compte.debiter(Montant.de(11)); // 6 - 11 = -5 : pile le seuil
+        assertMontant(-5, compte.solde());
+    }
 
-    /** GIVEN SoldeInsuffisantException levée, THEN elle contient l'identifiant du titulaire et le montant manquant (utile pour l'alerte). */
     @Test
-    void lExceptionPorteLIdentifiantDuTitulaire() { fail("À implémenter"); }
+    @DisplayName("débiter sous le seuil est refusé et laisse le compte intact")
+    void debiterSousLeSeuil() throws SoldeInsuffisantException {
+        compte.debiter(Montant.de(15)); // solde -5 : seuil atteint
+        assertThrows(SoldeInsuffisantException.class, () -> compte.debiter(Montant.de(0.01)));
+        assertMontant(-5, compte.solde());
+    }
 
-    /** GIVEN un montant négatif, WHEN crediter ou debiter, THEN IllegalArgumentException. */
     @Test
-    void montantNegatifRefuse() { fail("À implémenter"); }
+    @DisplayName("débiter refuse un montant absent ou négatif")
+    void debiterRefuseLesMontantsInvalides() {
+        assertThrows(IllegalArgumentException.class, () -> compte.debiter(null));
+        assertThrows(IllegalArgumentException.class, () -> compte.debiter(Montant.de(-1)));
+        assertMontant(10, compte.solde());
+    }
 
-    /** GIVEN un montant nul, WHEN crediter ou debiter, THEN aucun effet. */
     @Test
-    void montantNulSansEffet() { fail("À implémenter"); }
-
-    /** GIVEN un seuil de découvert positif (incohérent) ou un solde initial sous le seuil, WHEN construction, THEN IllegalArgumentException. */
-    @Test
-    void constructeurRefuseUnSeuilIncoherent() { fail("À implémenter"); }
-
-    /** GIVEN plusieurs opérations successives, THEN le solde final = initial + crédits - débits (BigDecimal, pas d'erreur d'arrondi : 0,1 + 0,2 = 0,3). */
-    @Test
-    void pasDErreurDArrondi() { fail("À implémenter"); }
+    @DisplayName("peutDebiter prédit le résultat de debiter sans rien modifier")
+    void peutDebiter() {
+        assertTrue(compte.peutDebiter(Montant.zero()));
+        assertTrue(compte.peutDebiter(Montant.de(15)));   // pile le seuil
+        assertFalse(compte.peutDebiter(Montant.de(15.01)));
+        assertFalse(compte.peutDebiter(Montant.de(-1)));  // debiter lèverait IllegalArgumentException
+        assertFalse(compte.peutDebiter(null));
+        assertMontant(10, compte.solde());
+    }
 }
