@@ -16,9 +16,9 @@ import java.time.Instant;
  */
 public class Enchere implements StrategieTarification {
 
-    private Montant plancher;
-    private Montant plafond;
-    private Montant margeAgora;
+    private final Montant plancher;
+    private final Montant plafond;
+    private final Montant margeAgora;
     private Montant meilleureVente; // plus bas prix de vente proposé dans ce pas, null si aucun
     private Montant meilleurAchat;  // plus haut prix d'achat proposé dans ce pas, null si aucun
 
@@ -31,7 +31,15 @@ public class Enchere implements StrategieTarification {
      * @throws IllegalArgumentException si plancher > plafond ou si un montant est négatif
      */
     public Enchere(Montant plancher, Montant plafond, Montant margeAgora) {
-        // TODO : valider puis stocker
+        if (plancher == null || plafond == null || margeAgora == null) {
+            throw new IllegalArgumentException("Le plancher, le plafond et la marge sont obligatoires");
+        }
+        if (plancher.estNegatif() || margeAgora.estNegatif() || plancher.compareTo(plafond) > 0) {
+            throw new IllegalArgumentException("Il faut 0 <= plancher <= plafond et une marge positive ou nulle");
+        }
+        this.plancher = plancher;
+        this.plafond = plafond;
+        this.margeAgora = margeAgora;
     }
 
     /**
@@ -40,31 +48,59 @@ public class Enchere implements StrategieTarification {
      */
     @Override
     public void enregistrerPropositionManuelle(TypeOrdre type, Montant prix) {
-        // TODO : mettre à jour meilleureVente ou meilleurAchat
+        if (type == TypeOrdre.OFFRE) {
+            if (meilleureVente == null || prix.compareTo(meilleureVente) < 0) {
+                meilleureVente = prix;
+            }
+        } else if (meilleurAchat == null || prix.compareTo(meilleurAchat) > 0) {
+            meilleurAchat = prix;
+        }
     }
 
     /**
-     * Fin d'un pas : repart d'un ttableau d'enchères vide pour le pas suivant
+     * Fin d'un pas : repart d'un tableau d'enchères vide pour le pas suivant
      * (les propositions ne se reportent pas d'un pas sur l'autre).
      */
     @Override
     public void actualiserMarche(double offreTotaleKwh, double demandeTotaleKwh, Instant instant) {
-        // TODO : réinitialiser meilleureVente et meilleurAchat
+        meilleureVente = null;
+        meilleurAchat = null;
     }
 
     /**
-     * @return le milieu entre meilleureVente et meilleurAchat (ou plancher si pas d'enchère)
+     * @return le milieu entre meilleureVente et meilleurAchat (ou plancher si pas d'enchère),
+     *         borné entre plancher et plafond ; un côté sans proposition vaut plancher ou plafond
      */
     @Override
     public Montant prixVente(Instant instant) {
-        throw new UnsupportedOperationException();
+        if (aucuneProposition()) {
+            return plancher;
+        }
+        // Si un seul côté a proposé, l'autre est remplacé par sa valeur par défaut
+        Montant vente = (meilleureVente != null) ? meilleureVente : plancher;
+        Montant achat = (meilleurAchat != null) ? meilleurAchat : plafond;
+        Montant milieu = vente.ajouter(achat).multiplier(0.5);
+        // Une proposition extravagante ne doit pas faire sortir le prix de [plancher, plafond]
+        if (milieu.compareTo(plancher) < 0) {
+            return plancher;
+        }
+        return (milieu.compareTo(plafond) > 0) ? plafond : milieu;
     }
 
     /**
-     * @return prixVente(instant) + margeAgora, borné par le plafond
+     * @return prixVente(instant) + margeAgora, borné par le plafond (ou le plafond si pas d'enchère)
      */
     @Override
     public Montant prixAchat(Instant instant) {
-        throw new UnsupportedOperationException();
+        if (aucuneProposition()) {
+            return plafond;
+        }
+        Montant prix = prixVente(instant).ajouter(margeAgora);
+        return (prix.compareTo(plafond) > 0) ? plafond : prix;
+    }
+
+    /** @return true si aucun membre n'a fait de proposition dans ce pas */
+    private boolean aucuneProposition() {
+        return meilleureVente == null && meilleurAchat == null;
     }
 }
