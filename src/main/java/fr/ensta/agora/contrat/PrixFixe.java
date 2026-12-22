@@ -10,8 +10,8 @@ import java.time.Instant;
  */
 public class PrixFixe implements StrategieTarification {
 
-    private Montant prixVente;
-    private Montant prixAchat;
+    private final Montant prixVente;
+    private final Montant prixAchat;
 
     /**
      * Crée une tarification fixe.
@@ -21,7 +21,15 @@ public class PrixFixe implements StrategieTarification {
      * @throws IllegalArgumentException si prixAchat < prixVente ou si un prix est négatif
      */
     public PrixFixe(Montant prixVente, Montant prixAchat) {
-        // TODO : valider puis stocker
+        if (prixVente == null || prixAchat == null) {
+            throw new IllegalArgumentException("Les deux prix sont obligatoires");
+        }
+        if (prixVente.estNegatif() || prixAchat.compareTo(prixVente) < 0) {
+            throw new IllegalArgumentException("Il faut 0 <= prix de vente <= prix d'achat (reçu : "
+                    + prixVente + " et " + prixAchat + ")");
+        }
+        this.prixVente = prixVente;
+        this.prixAchat = prixAchat;
     }
 
     /**
@@ -30,18 +38,18 @@ public class PrixFixe implements StrategieTarification {
      * @return un PrixFixe à 0,12 € (vente) et 0,14 € (achat)
      */
     public static PrixFixe standard() {
-        throw new UnsupportedOperationException();
+        return new PrixFixe(Montant.de(0.12), Montant.de(0.14));
     }
 
     /** @return toujours le prix de vente fixé à la construction, quel que soit l'instant */
     @Override
     public Montant prixVente(Instant instant) {
-        throw new UnsupportedOperationException();
+        return prixVente;
     }
 
     /** @return toujours le prix d'achat fixé à la construction, quel que soit l'instant */
     @Override
     public Montant prixAchat(Instant instant) {
-        throw new UnsupportedOperationException();
+        return prixAchat;
     }
 }

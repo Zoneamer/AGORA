@@ -3,6 +3,7 @@ package fr.ensta.agora.contrat;
 import fr.ensta.agora.commun.Montant;
 
 import java.time.Instant;
+import java.time.ZoneOffset;
 
 /**
  * Tarification dynamique : le prix varie selon l'heure (heures creuses ou pleines) et selon
@@ -14,11 +15,16 @@ import java.time.Instant;
  */
 public class PrixDynamique implements StrategieTarification {
 
-    private Montant prixVenteBase;
-    private Montant margeAgora;
-    private double sensibiliteTension;
-    private Montant plancher;
-    private Montant plafond;
+    /** Majoration de 18h à 21h UTC (valeur de départ, à ajuster). */
+    private static final double COEFFICIENT_POINTE = 1.2;
+    /** Réduction de 22h à 6h UTC (valeur de départ, à ajuster). */
+    private static final double COEFFICIENT_NUIT = 0.8;
+
+    private final Montant prixVenteBase;
+    private final Montant margeAgora;
+    private final double sensibiliteTension;
+    private final Montant plancher;
+    private final Montant plafond;
     private double tensionCourante; // (demande - offre) / (demande + offre), entre -1 et +1
 
     /**
@@ -34,7 +40,21 @@ public class PrixDynamique implements StrategieTarification {
      */
     public PrixDynamique(Montant prixVenteBase, Montant margeAgora, double sensibiliteTension,
                          Montant plancher, Montant plafond) {
-        // TODO : valider puis stocker
+        if (prixVenteBase == null || margeAgora == null || plancher == null || plafond == null) {
+            throw new IllegalArgumentException("Tous les montants sont obligatoires");
+        }
+        if (prixVenteBase.estNegatif() || margeAgora.estNegatif() || plancher.estNegatif()
+                || !(sensibiliteTension >= 0)) {
+            throw new IllegalArgumentException("Aucun paramètre du tarif dynamique ne peut être négatif");
+        }
+        if (plancher.compareTo(plafond) > 0) {
+            throw new IllegalArgumentException("Le plancher " + plancher + " dépasse le plafond " + plafond);
+        }
+        this.prixVenteBase = prixVenteBase;
+        this.margeAgora = margeAgora;
+        this.sensibiliteTension = sensibiliteTension;
+        this.plancher = plancher;
+        this.plafond = plafond;
     }
 
     /**
@@ -43,7 +63,9 @@ public class PrixDynamique implements StrategieTarification {
      */
     @Override
     public void actualiserMarche(double offreTotaleKwh, double demandeTotaleKwh, Instant instant) {
-        // TODO : calculer et mémoriser tensionCourante
+        double total = demandeTotaleKwh + offreTotaleKwh;
+        // Sans échange possible, le marché est considéré comme équilibré (et on évite 0 / 0)
+        tensionCourante = (total == 0) ? 0.0 : (demandeTotaleKwh - offreTotaleKwh) / total;
     }
 
     /**
@@ -53,7 +75,12 @@ public class PrixDynamique implements StrategieTarification {
      */
     @Override
     public Montant prixVente(Instant instant) {
-        throw new UnsupportedOperationException();
+        double facteur = (1 + sensibiliteTension * tensionCourante) * coefficientHoraire(instant);
+        Montant prix = prixVenteBase.multiplier(facteur);
+        if (prix.compareTo(plancher) < 0) {
+            return plancher;
+        }
+        return (prix.compareTo(plafond) > 0) ? plafond : prix;
     }
 
     /**
@@ -61,7 +88,7 @@ public class PrixDynamique implements StrategieTarification {
      */
     @Override
     public Montant prixAchat(Instant instant) {
-        throw new UnsupportedOperationException();
+        return prixVente(instant).ajouter(margeAgora);
     }
 
     /**
@@ -72,6 +99,13 @@ public class PrixDynamique implements StrategieTarification {
      * @return le coefficient multiplicateur horaire
      */
     private double coefficientHoraire(Instant instant) {
-        throw new UnsupportedOperationException();
+        int heure = instant.atZone(ZoneOffset.UTC).getHour();
+        if (heure >= 18 && heure < 21) {
+            return COEFFICIENT_POINTE;
+        }
+        if (heure >= 22 || heure < 6) {
+            return COEFFICIENT_NUIT;
+        }
+        return 1.0;
     }
 }

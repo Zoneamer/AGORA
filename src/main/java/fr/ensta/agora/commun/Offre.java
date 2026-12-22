@@ -9,9 +9,9 @@ import fr.ensta.agora.exception.OffreInvalideException;
  */
 public class Offre {
 
-    private TypeOrdre type;
-    private double quantiteKwh;
-    private Montant prixLimite;
+    private final TypeOrdre type;
+    private final double quantiteKwh;
+    private final Montant prixLimite;
 
     /**
      * Crée une offre et vérifie qu'elle est valide.
@@ -22,21 +22,34 @@ public class Offre {
      * @throws OffreInvalideException si le type est null, la quantité ≤ 0 ou le prix négatif
      */
     public Offre(TypeOrdre type, double quantiteKwh, Montant prixLimite) throws OffreInvalideException {
-        // TODO : valider puis stocker
+        if (type == null) {
+            throw new OffreInvalideException("Le sens de l'offre (vente ou achat) est obligatoire");
+        }
+        // « !(x > 0) » refuse aussi NaN
+        if (!(quantiteKwh > 0) || Double.isInfinite(quantiteKwh)) {
+            throw new OffreInvalideException("La quantité doit être strictement positive (reçu : "
+                    + quantiteKwh + " kWh)");
+        }
+        if (prixLimite == null || prixLimite.estNegatif()) {
+            throw new OffreInvalideException("Le prix limite est absent ou négatif : " + prixLimite);
+        }
+        this.type = type;
+        this.quantiteKwh = quantiteKwh;
+        this.prixLimite = prixLimite;
     }
 
     /** @return le sens de l'offre (vente ou achat) */
     public TypeOrdre type() {
-        throw new UnsupportedOperationException();
+        return type;
     }
 
     /** @return la quantité d'énergie en kWh */
     public double quantiteKwh() {
-        throw new UnsupportedOperationException();
+        return quantiteKwh;
     }
 
     /** @return le prix limite en €/kWh */
     public Montant prixLimite() {
-        throw new UnsupportedOperationException();
+        return prixLimite;
     }
 }
