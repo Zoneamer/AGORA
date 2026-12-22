@@ -40,8 +40,8 @@ public class BatterieDomestique extends EquipementStockage {
     }
 
     /**
-     * État de santé de la batterie : 1 à neuf, tombe vers environ 0,8 en fin de vie
-     * (valeur de fin de vie à décider).
+     * État de santé de la batterie : décroît linéairement de 1 à 0,8 sur cyclesMax
+     * cycles équivalents, puis reste à 0,8.
      *
      * @return un coefficient entre 0 et 1
      */

@@ -66,8 +66,9 @@ public class Chemin {
     }
 
     /**
-     * Ce qu'on peut encore faire passer de bout en bout : le minimum des capacités
-     * résiduelles de toutes les lignes (la ligne la plus saturée limite le chemin).
+     * Énergie maximale injectable au départ sans dépasser la capacité résiduelle d'une ligne.
+     * La capacité résiduelle de chaque ligne est convertie en énergie d'entrée en tenant compte
+     * des pertes des lignes précédentes ; la plus contraignante limite le chemin.
      *
      * @param duree durée du pas
      * @return l'énergie maximale injectable au départ, en kWh (+infini pour un chemin vide)

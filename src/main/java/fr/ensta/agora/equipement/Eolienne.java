@@ -7,7 +7,7 @@ import java.time.Duration;
 /**
  * Éolienne : la production suit une courbe de puissance en fonction de la vitesse du vent.
  * - sous vitesseDemarrage : 0 ;
- * - entre vitesseDemarrage et vitesseNominale : croissance (cubique ou linéaire, à décider) ;
+ * - entre vitesseDemarrage et vitesseNominale : croissance linéaire ;
  * - entre vitesseNominale et vitesseCoupure : puissance nominale ;
  * - au-dessus de vitesseCoupure : 0 (arrêt de sécurité).
  */
