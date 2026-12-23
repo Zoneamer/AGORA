@@ -11,11 +11,15 @@ import java.time.Duration;
  */
 public class ChauffeEau extends ApplianceProgrammable {
 
-    private double capaciteLitres;
-    private double temperatureCible;    // °C
+    private static final double TEMPERATURE_INITIALE_PAR_DEFAUT = 15.0;
+
+    private final double capaciteLitres;
+    private final double temperatureCible;    // °C
     private double temperatureActuelle; // °C
 
     /**
+     * Construit un chauffe-eau dont la température initiale est de 15 °C.
+     *
      * @param id                identifiant unique
      * @param puissanceNominale puissance de la résistance en kW
      * @param dureeCycle        durée maximale d'un cycle de chauffe
@@ -25,6 +29,21 @@ public class ChauffeEau extends ApplianceProgrammable {
      */
     public ChauffeEau(String id, double puissanceNominale, Duration dureeCycle,
                       double capaciteLitres, double temperatureCible) {
+        this(id, puissanceNominale, dureeCycle, capaciteLitres, temperatureCible,
+                TEMPERATURE_INITIALE_PAR_DEFAUT);
+    }
+
+    /**
+     * @param id                  identifiant unique
+     * @param puissanceNominale   puissance de la résistance en kW
+     * @param dureeCycle          durée maximale d'un cycle de chauffe
+     * @param capaciteLitres      volume du ballon, strictement positif
+     * @param temperatureCible    température de consigne en °C
+     * @param temperatureInitiale température du ballon au départ, en °C
+     * @throws IllegalArgumentException si un paramètre est invalide
+     */
+    public ChauffeEau(String id, double puissanceNominale, Duration dureeCycle,
+                      double capaciteLitres, double temperatureCible, double temperatureInitiale) {
         super(id, puissanceNominale, dureeCycle);
         if (!Double.isFinite(capaciteLitres) || capaciteLitres <= 0.0) {
             throw new IllegalArgumentException("La capacité du ballon doit être strictement positive.");
@@ -32,9 +51,12 @@ public class ChauffeEau extends ApplianceProgrammable {
         if (!Double.isFinite(temperatureCible) || temperatureCible <= 0.0) {
             throw new IllegalArgumentException("La température cible doit être strictement positive.");
         }
+        if (!Double.isFinite(temperatureInitiale) || temperatureInitiale < 0.0) {
+            throw new IllegalArgumentException("La température initiale doit être finie et positive ou nulle.");
+        }
         this.capaciteLitres = capaciteLitres;
         this.temperatureCible = temperatureCible;
-        this.temperatureActuelle = temperatureCible;
+        this.temperatureActuelle = temperatureInitiale;
     }
 
     /**
@@ -49,7 +71,7 @@ public class ChauffeEau extends ApplianceProgrammable {
         return energieConsommee;
     }
 
-    /** Surcharge : même plafond, sans modifier l'état ni tenir compte de actif. */
+    /** Surcharge : même plafond, sans modifier l'état ni tenir compte d'actif. */
     @Override
     public double besoinEnergie(ConditionsEnvironnementales conditions, Duration duree) {
         return Math.min(super.besoinEnergie(conditions, duree), energieNecessaire());

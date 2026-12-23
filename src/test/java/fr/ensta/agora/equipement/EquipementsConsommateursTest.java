@@ -65,7 +65,7 @@ class EquipementsConsommateursTest {
 
     @Test
     void chauffeEauDejaAConsigneNeDemandePasDEnergie() {
-        ChauffeEau chauffeEau = new ChauffeEau("CE", 3.0, Duration.ofHours(2), 200.0, 55.0);
+        ChauffeEau chauffeEau = new ChauffeEau("CE", 3.0, Duration.ofHours(2), 200.0, 55.0, 55.0);
         chauffeEau.reprogrammer(MIDI);
 
         assertEquals(0.0, chauffeEau.energieNecessaire(), EPSILON);
@@ -73,5 +73,25 @@ class EquipementsConsommateursTest {
         assertEquals(0.0, chauffeEau.consommerEnergie(CONDITIONS, Duration.ofHours(1)), EPSILON);
         assertEquals(55.0, chauffeEau.temperatureActuelle(), EPSILON);
         assertEquals(55.0, chauffeEau.temperatureCible(), EPSILON);
+    }
+
+    @Test
+    void chauffeEauConsommePourAtteindreLaConsigneDepuisUneTemperaturePlusBasse() {
+        ChauffeEau chauffeEau = new ChauffeEau("CE", 3.0, Duration.ofHours(4), 200.0, 55.0, 15.0);
+        chauffeEau.reprogrammer(MIDI);
+
+        double energieNecessaire = 200.0 * 4.18 * (55.0 - 15.0) / 3600.0;
+        assertEquals(energieNecessaire, chauffeEau.energieNecessaire(), EPSILON);
+        assertEquals(energieNecessaire, chauffeEau.consommerEnergie(CONDITIONS, Duration.ofHours(4)), EPSILON);
+        assertEquals(55.0, chauffeEau.temperatureActuelle(), EPSILON);
+        assertEquals(0.0, chauffeEau.energieNecessaire(), EPSILON);
+    }
+
+    @Test
+    void chauffeEauUtiliseUneTemperatureInitialeParDefautPlusBasseQueLaConsigne() {
+        ChauffeEau chauffeEau = new ChauffeEau("CE", 3.0, Duration.ofHours(2), 200.0, 55.0);
+
+        assertEquals(15.0, chauffeEau.temperatureActuelle(), EPSILON);
+        assertTrue(chauffeEau.energieNecessaire() > 0.0);
     }
 }
