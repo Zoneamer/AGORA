@@ -3,6 +3,8 @@ package fr.ensta.agora.reseau;
 import fr.ensta.agora.exception.CapaciteReseauDepasseeException;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -14,9 +16,9 @@ import java.util.List;
  */
 public class Chemin {
 
-    private ZoneReseau depart;
-    private ZoneReseau arrivee;
-    private List<LigneElectrique> lignes;
+    private final ZoneReseau depart;
+    private final ZoneReseau arrivee;
+    private final List<LigneElectrique> lignes;
 
     /**
      * @param depart  zone où l'énergie est injectée
@@ -26,17 +28,37 @@ public class Chemin {
      *         une suite continue de depart à arrivee
      */
     public Chemin(ZoneReseau depart, ZoneReseau arrivee, List<LigneElectrique> lignes) {
-        // TODO : valider la continuité puis stocker une copie
+        if (depart == null || arrivee == null || lignes == null) {
+            throw new IllegalArgumentException("Les zones de départ et d'arrivée et les lignes sont obligatoires.");
+        }
+        List<LigneElectrique> copie = new ArrayList<>(lignes);
+        ZoneReseau courante = depart;
+        for (LigneElectrique ligne : copie) {
+            if (ligne == null || (ligne.zoneA() != courante && ligne.zoneB() != courante)) {
+                throw new IllegalArgumentException("Les lignes ne forment pas un chemin continu.");
+            }
+            courante = ligne.autreExtremite(courante);
+        }
+        if (courante != arrivee) {
+            throw new IllegalArgumentException("Les lignes ne relient pas le départ à l'arrivée.");
+        }
+        this.depart = depart;
+        this.arrivee = arrivee;
+        this.lignes = List.copyOf(copie);
     }
 
     /**
      * Part d'énergie perdue sur l'ensemble du chemin : 1 - Π(1 - tauxPerte de chaque ligne).
-     * Exemple : deux lignes à 5 % donnent 9,75 %, pas 10 %.
+     * Exemple : deux lignes à 5 % donnent 9,75 %.
      *
      * @return un taux entre 0 et 1 (0 pour un chemin vide)
      */
     public double tauxPerte() {
-        throw new UnsupportedOperationException();
+        double energieRestante = 1.0;
+        for (LigneElectrique ligne : lignes) {
+            energieRestante *= 1.0 - ligne.tauxPerte();
+        }
+        return 1.0 - energieRestante;
     }
 
     /**
@@ -44,7 +66,8 @@ public class Chemin {
      * @return l'énergie perdue en kWh
      */
     public double pertes(double kwhInjectes) {
-        throw new UnsupportedOperationException();
+        verifierEnergie(kwhInjectes);
+        return kwhInjectes * tauxPerte();
     }
 
     /**
@@ -52,7 +75,8 @@ public class Chemin {
      * @return l'énergie qui arrive : kwhInjectes × (1 - tauxPerte())
      */
     public double energieLivree(double kwhInjectes) {
-        throw new UnsupportedOperationException();
+        verifierEnergie(kwhInjectes);
+        return kwhInjectes * (1.0 - tauxPerte());
     }
 
     /**
@@ -62,7 +86,12 @@ public class Chemin {
      * @return l'énergie à injecter au départ : kwhLivres / (1 - tauxPerte())
      */
     public double energieAInjecter(double kwhLivres) {
-        throw new UnsupportedOperationException();
+        verifierEnergie(kwhLivres);
+        if (kwhLivres == 0.0) {
+            return 0.0;
+        }
+        double energieRestante = 1.0 - tauxPerte();
+        return energieRestante == 0.0 ? Double.POSITIVE_INFINITY : kwhLivres / energieRestante;
     }
 
     /**
@@ -74,7 +103,17 @@ public class Chemin {
      * @return l'énergie maximale injectable au départ, en kWh (+infini pour un chemin vide)
      */
     public double capaciteResiduelleKwh(Duration duree) {
-        throw new UnsupportedOperationException();
+        validerDuree(duree);
+        double energieRestante = 1.0;
+        double capaciteInjectable = Double.POSITIVE_INFINITY;
+        for (LigneElectrique ligne : lignes) {
+            if (energieRestante > 0.0) {
+                capaciteInjectable = Math.min(capaciteInjectable,
+                        ligne.capaciteResiduelleKwh(duree) / energieRestante);
+            }
+            energieRestante *= 1.0 - ligne.tauxPerte();
+        }
+        return capaciteInjectable;
     }
 
     /**
@@ -86,7 +125,13 @@ public class Chemin {
      *         (l'exception désigne la ligne saturée)
      */
     public void verifierCapacite(double kwhInjectes, Duration duree) throws CapaciteReseauDepasseeException {
-        throw new UnsupportedOperationException();
+        verifierEnergie(kwhInjectes);
+        validerDuree(duree);
+        double flux = kwhInjectes;
+        for (LigneElectrique ligne : lignes) {
+            ligne.verifierCapacite(flux, duree);
+            flux *= 1.0 - ligne.tauxPerte();
+        }
     }
 
     /**
@@ -99,26 +144,43 @@ public class Chemin {
      * @throws CapaciteReseauDepasseeException si une ligne est saturée
      */
     public void accepter(double kwhInjectes, Duration duree) throws CapaciteReseauDepasseeException {
-        throw new UnsupportedOperationException();
+        verifierCapacite(kwhInjectes, duree);
+        double flux = kwhInjectes;
+        for (LigneElectrique ligne : lignes) {
+            ligne.accepter(flux, duree);
+            flux *= 1.0 - ligne.tauxPerte();
+        }
     }
 
     /** @return la zone de départ */
     public ZoneReseau depart() {
-        throw new UnsupportedOperationException();
+        return depart;
     }
 
     /** @return la zone d'arrivée */
     public ZoneReseau arrivee() {
-        throw new UnsupportedOperationException();
+        return arrivee;
     }
 
     /** @return une vue non modifiable des lignes, dans l'ordre */
     public List<LigneElectrique> lignes() {
-        throw new UnsupportedOperationException();
+        return Collections.unmodifiableList(lignes);
     }
 
     /** @return true si le chemin ne contient aucune ligne (départ == arrivée) */
     public boolean estVide() {
-        throw new UnsupportedOperationException();
+        return lignes.isEmpty();
+    }
+
+    private static void verifierEnergie(double kwh) {
+        if (!Double.isFinite(kwh) || kwh < 0.0) {
+            throw new IllegalArgumentException("L'énergie doit être finie et positive ou nulle.");
+        }
+    }
+
+    private static void validerDuree(Duration duree) {
+        if (duree == null || duree.isZero() || duree.isNegative()) {
+            throw new IllegalArgumentException("La durée doit être strictement positive.");
+        }
     }
 }

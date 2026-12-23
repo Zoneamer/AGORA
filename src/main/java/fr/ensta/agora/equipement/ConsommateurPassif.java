@@ -3,6 +3,7 @@ package fr.ensta.agora.equipement;
 import fr.ensta.agora.reseau.ConditionsEnvironnementales;
 
 import java.time.Duration;
+import java.util.Objects;
 
 /**
  * Appareil dont la consommation est continue et non décalable (réfrigérateur, éclairage, veilles).
@@ -21,23 +22,27 @@ public class ConsommateurPassif extends EquipementConsommateur {
      */
     public ConsommateurPassif(String id, double puissanceNominale, double facteurCharge) {
         super(id, puissanceNominale);
-        // TODO : valider puis stocker
+        if (!Double.isFinite(facteurCharge) || facteurCharge <= 0.0 || facteurCharge > 1.0) {
+            throw new IllegalArgumentException("Le facteur de charge doit être compris dans ]0 ; 1].");
+        }
+        this.facteurCharge = facteurCharge;
     }
 
     /** Consommation du pas : puissanceNominale × facteurCharge × durée en heures. */
     @Override
     public double consommerEnergie(ConditionsEnvironnementales conditions, Duration duree) {
-        throw new UnsupportedOperationException();
+        Objects.requireNonNull(conditions, "Les conditions ne peuvent pas être null.");
+        return puissanceNominale() * facteurCharge * enHeures(duree);
     }
 
     /** Pour un appareil passif, le besoin est identique à la consommation (rien à reporter). */
     @Override
     public double besoinEnergie(ConditionsEnvironnementales conditions, Duration duree) {
-        throw new UnsupportedOperationException();
+        return consommerEnergie(conditions, duree);
     }
 
     /** @return la part moyenne de la puissance appelée */
     public double facteurCharge() {
-        throw new UnsupportedOperationException();
+        return facteurCharge;
     }
 }

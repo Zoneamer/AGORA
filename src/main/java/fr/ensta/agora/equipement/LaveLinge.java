@@ -18,7 +18,7 @@ public class LaveLinge extends ApplianceProgrammable {
      */
     public LaveLinge(String id, double puissanceNominale, Duration dureeCycle) {
         super(id, puissanceNominale, dureeCycle);
-        // TODO : cyclesRealises = 0
+        cyclesRealises = 0;
     }
 
     /**
@@ -26,11 +26,12 @@ public class LaveLinge extends ApplianceProgrammable {
      * et efface debutProgramme (plus rien de prévu tant qu'on ne reprogramme pas).
      */
     public void terminerCycle() {
-        // TODO
+        cyclesRealises++;
+        effacerProgramme();
     }
 
     /** @return le nombre de cycles terminés depuis la création */
     public int cyclesRealises() {
-        throw new UnsupportedOperationException();
+        return cyclesRealises;
     }
 }

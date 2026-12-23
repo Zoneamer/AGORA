@@ -2,6 +2,8 @@ package fr.ensta.agora.exception;
 
 import fr.ensta.agora.commun.Montant;
 
+import java.util.Objects;
+
 /**
  * Un débit ferait passer un compte sous son seuil de découvert autorisé.
  * Levée par Compte.debiter (et donc par Contrepartie.debiter et AgoraEnergie.facturer).
@@ -9,10 +11,10 @@ import fr.ensta.agora.commun.Montant;
  */
 public class SoldeInsuffisantException extends AgoraException {
 
-    private String idContrepartie;
-    private Montant soldeActuel;
-    private Montant montantDemande;
-    private Montant seuilDecouvert;
+    private final String idContrepartie;
+    private final Montant soldeActuel;
+    private final Montant montantDemande;
+    private final Montant seuilDecouvert;
 
     /**
      * Construit le message à partir des quatre valeurs.
@@ -24,27 +26,35 @@ public class SoldeInsuffisantException extends AgoraException {
      */
     public SoldeInsuffisantException(String idContrepartie, Montant soldeActuel,
                                      Montant montantDemande, Montant seuilDecouvert) {
-        super("");
-        // TODO : construire le vrai message (super n'accepte qu'un texte déjà prêt) et stocker les champs
+        super("Solde insuffisant pour "
+                + Objects.requireNonNull(idContrepartie, "L'identifiant du compte ne peut pas être null.")
+                + " : solde actuel " + Objects.requireNonNull(soldeActuel, "Le solde actuel ne peut pas être null.")
+                + ", montant demandé " + Objects.requireNonNull(montantDemande, "Le montant demandé ne peut pas être null.")
+                + ", seuil de découvert " + Objects.requireNonNull(seuilDecouvert, "Le seuil de découvert ne peut pas être null.")
+                + ".");
+        this.idContrepartie = idContrepartie;
+        this.soldeActuel = soldeActuel;
+        this.montantDemande = montantDemande;
+        this.seuilDecouvert = seuilDecouvert;
     }
 
     /** @return l'identifiant du compte concerné */
     public String idContrepartie() {
-        throw new UnsupportedOperationException();
+        return idContrepartie;
     }
 
     /** @return le solde avant le débit refusé */
     public Montant soldeActuel() {
-        throw new UnsupportedOperationException();
+        return soldeActuel;
     }
 
     /** @return la somme qu'on a tenté de débiter */
     public Montant montantDemande() {
-        throw new UnsupportedOperationException();
+        return montantDemande;
     }
 
     /** @return le seuil de découvert autorisé */
     public Montant seuilDecouvert() {
-        throw new UnsupportedOperationException();
+        return seuilDecouvert;
     }
 }

@@ -5,6 +5,7 @@ import fr.ensta.agora.reseau.ConditionsEnvironnementales;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Objects;
 
 /**
  * Appareil qui fonctionne par cycles et dont le début peut être décalé
@@ -17,6 +18,8 @@ public abstract class ApplianceProgrammable extends EquipementConsommateur imple
 
     private boolean actif;
     private Instant debutProgramme;
+    private Instant debutProgrammeInitial;
+    private Duration decalageMaxProgramme;
     private Duration dureeCycle;
 
     /**
@@ -27,7 +30,15 @@ public abstract class ApplianceProgrammable extends EquipementConsommateur imple
      */
     protected ApplianceProgrammable(String id, double puissanceNominale, Duration dureeCycle) {
         super(id, puissanceNominale);
-        // TODO : valider puis stocker ; actif = true ; debutProgramme = null (rien de prévu)
+        Objects.requireNonNull(dureeCycle, "La durée du cycle ne peut pas être null.");
+        if (dureeCycle.isZero() || dureeCycle.isNegative()) {
+            throw new IllegalArgumentException("La durée du cycle doit être strictement positive.");
+        }
+        this.dureeCycle = dureeCycle;
+        this.actif = true;
+        this.debutProgramme = null;
+        this.debutProgrammeInitial = null;
+        this.decalageMaxProgramme = null;
     }
 
     /**
@@ -36,13 +47,19 @@ public abstract class ApplianceProgrammable extends EquipementConsommateur imple
      */
     @Override
     public double consommerEnergie(ConditionsEnvironnementales conditions, Duration duree) {
-        throw new UnsupportedOperationException();
+        Objects.requireNonNull(conditions, "Les conditions ne peuvent pas être null.");
+        if (!actif) {
+            enHeures(duree);
+            return 0.0;
+        }
+        return energieDansLePas(conditions.instant(), duree);
     }
 
     /** Même calcul que consommerEnergie, mais sans tenir compte de actif (ce qu'il voudrait consommer). */
     @Override
     public double besoinEnergie(ConditionsEnvironnementales conditions, Duration duree) {
-        throw new UnsupportedOperationException();
+        Objects.requireNonNull(conditions, "Les conditions ne peuvent pas être null.");
+        return energieDansLePas(conditions.instant(), duree);
     }
 
     /**
@@ -55,7 +72,26 @@ public abstract class ApplianceProgrammable extends EquipementConsommateur imple
      * @return true si le cycle a été décalé
      */
     public boolean reprogrammerSelonPrix(Montant prixActuel, Montant prixSeuil, Duration decalageMax) {
-        throw new UnsupportedOperationException();
+        Objects.requireNonNull(prixActuel, "Le prix actuel ne peut pas être null.");
+        Objects.requireNonNull(prixSeuil, "Le seuil de prix ne peut pas être null.");
+        Objects.requireNonNull(decalageMax, "Le décalage ne peut pas être null.");
+        if (decalageMax.isNegative()) {
+            throw new IllegalArgumentException("Le décalage maximal ne peut pas être négatif.");
+        }
+        if (debutProgramme == null || decalageMax.isZero() || prixActuel.compareTo(prixSeuil) <= 0) {
+            return false;
+        }
+        if (decalageMaxProgramme == null) {
+            debutProgrammeInitial = debutProgramme;
+            decalageMaxProgramme = decalageMax;
+        }
+        Instant limite = debutProgrammeInitial.plus(decalageMaxProgramme);
+        if (!debutProgramme.isBefore(limite)) {
+            return false;
+        }
+        Instant nouveauDebut = debutProgramme.plus(decalageMax);
+        debutProgramme = nouveauDebut.isAfter(limite) ? limite : nouveauDebut;
+        return true;
     }
 
     /**
@@ -66,36 +102,66 @@ public abstract class ApplianceProgrammable extends EquipementConsommateur imple
      * @return true si [debutProgramme, debutProgramme + dureeCycle[ chevauche le pas
      */
     protected boolean enCycle(Instant debutPas, Duration duree) {
-        throw new UnsupportedOperationException();
+        Objects.requireNonNull(debutPas, "Le début du pas ne peut pas être null.");
+        enHeures(duree);
+        if (debutProgramme == null || duree.isZero()) {
+            return false;
+        }
+        Instant finPas = debutPas.plus(duree);
+        Instant finCycle = debutProgramme.plus(dureeCycle);
+        return debutProgramme.isBefore(finPas) && finCycle.isAfter(debutPas);
     }
 
     @Override
     public void activer() {
-        // TODO : actif = true
+        actif = true;
     }
 
     @Override
     public void desactiver() {
-        // TODO : actif = false
+        actif = false;
     }
 
     @Override
     public boolean estActif() {
-        throw new UnsupportedOperationException();
+        return actif;
     }
 
     @Override
     public void reprogrammer(Instant nouveauDebut) {
-        // TODO : debutProgramme = nouveauDebut
+        if (nouveauDebut == null) {
+            throw new IllegalArgumentException("Le début du programme ne peut pas être null.");
+        }
+        debutProgramme = nouveauDebut;
+        debutProgrammeInitial = nouveauDebut;
+        decalageMaxProgramme = null;
     }
 
     /** @return la durée d'un cycle complet */
     public Duration dureeCycle() {
-        throw new UnsupportedOperationException();
+        return dureeCycle;
     }
 
     /** @return le début du cycle programmé, ou null si rien n'est prévu */
     public Instant debutProgramme() {
-        throw new UnsupportedOperationException();
+        return debutProgramme;
+    }
+
+    protected final void effacerProgramme() {
+        debutProgramme = null;
+        debutProgrammeInitial = null;
+        decalageMaxProgramme = null;
+    }
+
+    private double energieDansLePas(Instant debutPas, Duration duree) {
+        Objects.requireNonNull(debutPas, "Le début du pas ne peut pas être null.");
+        if (!enCycle(debutPas, duree)) {
+            return 0.0;
+        }
+        Instant debutEffectif = debutPas.isAfter(debutProgramme) ? debutPas : debutProgramme;
+        Instant finPas = debutPas.plus(duree);
+        Instant finCycle = debutProgramme.plus(dureeCycle);
+        Instant finEffective = finPas.isBefore(finCycle) ? finPas : finCycle;
+        return puissanceNominale() * enHeures(Duration.between(debutEffectif, finEffective));
     }
 }

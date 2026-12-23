@@ -39,7 +39,7 @@ class BatterieDomestiqueTest {
     void stockerEstLimiteParLaCapacite() {
         BatterieDomestique presquePleine = new BatterieDomestique("BAT-2", 5.0, 10.0, 9.0, 1.0, 100);
         assertEquals(1.0, presquePleine.stocker(5.0, Duration.ofHours(1)), EPSILON);
-        assertEquals(10.0, presquePleine.niveauStock(), EPSILON);
+        assertEquals(presquePleine.capaciteStockage(), presquePleine.niveauStock(), EPSILON);
     }
 
     /** GIVEN niveau 5 kWh, WHEN destocker(2), THEN niveauStock() = 3. */
@@ -66,6 +66,16 @@ class BatterieDomestiqueTest {
             assertTrue(batterie.niveauStock() >= 0.0);
             assertTrue(batterie.niveauStock() <= batterie.capaciteStockage());
         }
+    }
+
+    @Test
+    void laDegradationNeLaissePasLeStockAuDessusDeLaCapaciteUtile() {
+        BatterieDomestique vieillissante = new BatterieDomestique("BAT-USURE", 10.0, 10.0, 5.0, 1.0, 100);
+
+        vieillissante.stocker(5.0, Duration.ofHours(1));
+
+        assertEquals(vieillissante.capaciteStockage(), vieillissante.niveauStock(), EPSILON);
+        assertEquals(1.0, vieillissante.etatDeCharge(), EPSILON);
     }
 
     /** GIVEN une succession de charges/décharges, THEN le compteur de cycles augmente. */
@@ -148,7 +158,7 @@ class BatterieDomestiqueTest {
         double bilan = 3.0;
         double residu = batterie.arbitrer(bilan, conditions, Duration.ofHours(1));
         double variation = batterie.niveauStock() - niveauAvant;
-        assertEquals(bilan, residu + variation, 0.05);
+        assertEquals(bilan, residu + variation, EPSILON);
     }
 
     /** GIVEN un rendement de 80 %, WHEN la batterie arbitre un surplus de 3 kWh, THEN la perte de charge vaut 0,6 kWh. */

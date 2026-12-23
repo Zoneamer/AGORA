@@ -26,7 +26,15 @@ public class ChauffeEau extends ApplianceProgrammable {
     public ChauffeEau(String id, double puissanceNominale, Duration dureeCycle,
                       double capaciteLitres, double temperatureCible) {
         super(id, puissanceNominale, dureeCycle);
-        // TODO : valider puis stocker ; temperatureActuelle = temperatureCible au départ
+        if (!Double.isFinite(capaciteLitres) || capaciteLitres <= 0.0) {
+            throw new IllegalArgumentException("La capacité du ballon doit être strictement positive.");
+        }
+        if (!Double.isFinite(temperatureCible) || temperatureCible <= 0.0) {
+            throw new IllegalArgumentException("La température cible doit être strictement positive.");
+        }
+        this.capaciteLitres = capaciteLitres;
+        this.temperatureCible = temperatureCible;
+        this.temperatureActuelle = temperatureCible;
     }
 
     /**
@@ -35,13 +43,16 @@ public class ChauffeEau extends ApplianceProgrammable {
      */
     @Override
     public double consommerEnergie(ConditionsEnvironnementales conditions, Duration duree) {
-        throw new UnsupportedOperationException();
+        double energieConsommee = Math.min(super.consommerEnergie(conditions, duree), energieNecessaire());
+        temperatureActuelle = Math.min(temperatureCible,
+                temperatureActuelle + energieConsommee * 3600.0 / (capaciteLitres * 4.18));
+        return energieConsommee;
     }
 
     /** Surcharge : même plafond, sans modifier l'état ni tenir compte de actif. */
     @Override
     public double besoinEnergie(ConditionsEnvironnementales conditions, Duration duree) {
-        throw new UnsupportedOperationException();
+        return Math.min(super.besoinEnergie(conditions, duree), energieNecessaire());
     }
 
     /**
@@ -51,16 +62,16 @@ public class ChauffeEau extends ApplianceProgrammable {
      * @return l'énergie en kWh, >= 0
      */
     public double energieNecessaire() {
-        throw new UnsupportedOperationException();
+        return Math.max(0.0, capaciteLitres * 4.18 * (temperatureCible - temperatureActuelle) / 3600.0);
     }
 
     /** @return la température actuelle du ballon en °C */
     public double temperatureActuelle() {
-        throw new UnsupportedOperationException();
+        return temperatureActuelle;
     }
 
     /** @return la température de consigne en °C */
     public double temperatureCible() {
-        throw new UnsupportedOperationException();
+        return temperatureCible;
     }
 }

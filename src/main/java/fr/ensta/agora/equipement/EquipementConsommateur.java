@@ -3,6 +3,7 @@ package fr.ensta.agora.equipement;
 import fr.ensta.agora.reseau.ConditionsEnvironnementales;
 
 import java.time.Duration;
+import java.util.Objects;
 
 /**
  * Branche « consomme » : équipements qui ne font que soutirer de l'énergie.
@@ -25,6 +26,6 @@ public abstract class EquipementConsommateur extends Equipement implements Conso
      */
     @Override
     public double bilan(ConditionsEnvironnementales conditions, Duration duree) {
-        throw new UnsupportedOperationException();
+        return -consommerEnergie(Objects.requireNonNull(conditions, "Les conditions ne peuvent pas être null."), duree);
     }
 }

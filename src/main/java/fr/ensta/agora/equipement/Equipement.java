@@ -3,6 +3,7 @@ package fr.ensta.agora.equipement;
 import fr.ensta.agora.reseau.ConditionsEnvironnementales;
 
 import java.time.Duration;
+import java.util.Objects;
 
 /**
  * Racine de la hiérarchie : tout appareil, producteur ou consommateur, appartenant à un membre.
@@ -24,7 +25,14 @@ public abstract class Equipement {
      * @throws IllegalArgumentException si id est vide ou si la puissance est <= 0
      */
     protected Equipement(String id, double puissanceNominale) {
-        // TODO : valider puis stocker
+        if (id == null || id.isBlank()) {
+            throw new IllegalArgumentException("L'identifiant ne peut pas être vide.");
+        }
+        if (!Double.isFinite(puissanceNominale) || puissanceNominale <= 0.0) {
+            throw new IllegalArgumentException("La puissance nominale doit être strictement positive.");
+        }
+        this.id = id;
+        this.puissanceNominale = puissanceNominale;
     }
 
     /**
@@ -39,12 +47,12 @@ public abstract class Equipement {
 
     /** @return l'identifiant de l'équipement */
     public String id() {
-        throw new UnsupportedOperationException();
+        return id;
     }
 
     /** @return la puissance nominale en kW */
     public double puissanceNominale() {
-        throw new UnsupportedOperationException();
+        return puissanceNominale;
     }
 
     /**
@@ -55,6 +63,10 @@ public abstract class Equipement {
      * @return la durée en heures (ex. 30 minutes donne 0.5)
      */
     protected static double enHeures(Duration duree) {
-        throw new UnsupportedOperationException();
+        Objects.requireNonNull(duree, "La durée ne peut pas être null.");
+        if (duree.isNegative()) {
+            throw new IllegalArgumentException("La durée ne peut pas être négative.");
+        }
+        return duree.getSeconds() / 3600.0 + duree.getNano() / 3_600_000_000_000.0;
     }
 }

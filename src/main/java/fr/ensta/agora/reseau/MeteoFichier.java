@@ -3,6 +3,11 @@ package fr.ensta.agora.reseau;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Map;
+import java.util.NavigableMap;
+import java.util.Objects;
+import java.util.TreeMap;
+import java.nio.file.Files;
 
 /**
  * Météo lue dans un fichier CSV. Format attendu, une ligne par zone et par instant :
@@ -12,7 +17,7 @@ import java.time.Instant;
  */
 public class MeteoFichier implements FournisseurMeteo {
 
-    private Path fichier;
+    private final Map<String, NavigableMap<Instant, ConditionsEnvironnementales>> releves;
 
     /**
      * Charge et analyse le fichier.
@@ -22,7 +27,38 @@ public class MeteoFichier implements FournisseurMeteo {
      * @throws IllegalArgumentException si une ligne est mal formée (le message donne le numéro de ligne)
      */
     public MeteoFichier(Path fichier) throws IOException {
-        // TODO : lire, analyser, stocker les relevés par zone et par instant
+        Objects.requireNonNull(fichier, "Le chemin du fichier ne peut pas être null.");
+        this.releves = new java.util.HashMap<>();
+        int numero = 0;
+        for (String ligne : Files.readAllLines(fichier)) {
+            numero++;
+            String contenu = ligne.trim();
+            if (contenu.isEmpty() || contenu.startsWith("#")) {
+                continue;
+            }
+            String[] champs = contenu.split(",", -1);
+            try {
+                if (champs.length != 5) {
+                    throw new IllegalArgumentException("5 champs attendus");
+                }
+                String zoneId = champs[0].trim();
+                if (zoneId.isEmpty()) {
+                    throw new IllegalArgumentException("identifiant de zone vide");
+                }
+                Instant instant = Instant.parse(champs[1].trim());
+                ConditionsEnvironnementales conditions = new ConditionsEnvironnementales(
+                        Double.parseDouble(champs[2].trim()),
+                        Double.parseDouble(champs[3].trim()),
+                        Double.parseDouble(champs[4].trim()), instant);
+                NavigableMap<Instant, ConditionsEnvironnementales> parInstant =
+                        releves.computeIfAbsent(zoneId, cle -> new TreeMap<>());
+                if (parInstant.putIfAbsent(instant, conditions) != null) {
+                    throw new IllegalArgumentException("relevé dupliqué pour cette zone et cet instant");
+                }
+            } catch (RuntimeException e) {
+                throw new IllegalArgumentException("Ligne " + numero + " mal formée : " + e.getMessage(), e);
+            }
+        }
     }
 
     /**
@@ -33,6 +69,17 @@ public class MeteoFichier implements FournisseurMeteo {
      */
     @Override
     public ConditionsEnvironnementales conditionsPour(ZoneReseau zone, Instant instant) {
-        throw new UnsupportedOperationException();
+        Objects.requireNonNull(zone, "La zone ne peut pas être null.");
+        Objects.requireNonNull(instant, "L'instant ne peut pas être null.");
+        NavigableMap<Instant, ConditionsEnvironnementales> parInstant = releves.get(zone.id());
+        if (parInstant == null) {
+            throw new IllegalStateException("Aucune météo disponible pour la zone " + zone.id() + ".");
+        }
+        Map.Entry<Instant, ConditionsEnvironnementales> releve = parInstant.floorEntry(instant);
+        if (releve == null) {
+            throw new IllegalStateException("Aucune météo disponible pour la zone " + zone.id()
+                    + " avant " + instant + ".");
+        }
+        return releve.getValue();
     }
 }

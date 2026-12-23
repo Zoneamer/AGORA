@@ -1,6 +1,7 @@
 package fr.ensta.agora.reseau;
 
 import java.time.Instant;
+import java.util.Objects;
 
 /**
  * Photographie de l'environnement d'une zone au début d'un pas. Immuable (record).
@@ -22,7 +23,16 @@ public record ConditionsEnvironnementales(double ensoleillement, double vitesseV
      * @throws NullPointerException     si instant est null
      */
     public ConditionsEnvironnementales {
-        // TODO : valider
+        if (!Double.isFinite(ensoleillement) || ensoleillement < 0.0) {
+            throw new IllegalArgumentException("L'ensoleillement doit être fini et positif ou nul.");
+        }
+        if (!Double.isFinite(vitesseVent) || vitesseVent < 0.0) {
+            throw new IllegalArgumentException("La vitesse du vent doit être finie et positive ou nulle.");
+        }
+        if (!Double.isFinite(temperature)) {
+            throw new IllegalArgumentException("La température doit être finie.");
+        }
+        Objects.requireNonNull(instant, "L'instant ne peut pas être null.");
     }
 
     /**
@@ -32,6 +42,6 @@ public record ConditionsEnvironnementales(double ensoleillement, double vitesseV
      * @return des conditions neutres à cet instant
      */
     public static ConditionsEnvironnementales neutres(Instant instant) {
-        throw new UnsupportedOperationException();
+        return new ConditionsEnvironnementales(0.0, 0.0, 15.0, instant);
     }
 }

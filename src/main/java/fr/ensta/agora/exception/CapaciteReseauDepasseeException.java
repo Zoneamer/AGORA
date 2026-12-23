@@ -1,5 +1,7 @@
 package fr.ensta.agora.exception;
 
+import java.util.Objects;
+
 /**
  * Un flux d'énergie dépasse la capacité d'un transformateur (ZoneReseau) ou d'une ligne
  * (LigneElectrique, Chemin). Levée par ZoneReseau.verifierCapacite et LigneElectrique.accepter.
@@ -7,9 +9,9 @@ package fr.ensta.agora.exception;
  */
 public class CapaciteReseauDepasseeException extends AgoraException {
 
-    private String element;
-    private double fluxKwh;
-    private double capaciteKwh;
+    private final String element;
+    private final double fluxKwh;
+    private final double capaciteKwh;
 
     /**
      * @param element     identifiant de l'élément saturé (ex. "ZONE-3" ou "LIGNE-A-B")
@@ -17,23 +19,26 @@ public class CapaciteReseauDepasseeException extends AgoraException {
      * @param capaciteKwh énergie maximale que l'élément peut faire passer sur le pas, en kWh
      */
     public CapaciteReseauDepasseeException(String element, double fluxKwh, double capaciteKwh) {
-        super("");
-        // TODO : construire le vrai message et stocker les champs
+        super("Capacité réseau dépassée pour " + Objects.requireNonNull(element, "L'élément ne peut pas être null.")
+                + " : flux demandé " + fluxKwh + " kWh, capacité " + capaciteKwh + " kWh.");
+        this.element = element;
+        this.fluxKwh = fluxKwh;
+        this.capaciteKwh = capaciteKwh;
     }
 
     /** @return l'identifiant de l'élément saturé */
     public String element() {
-        throw new UnsupportedOperationException();
+        return element;
     }
 
     /** @return le flux demandé en kWh */
     public double fluxKwh() {
-        throw new UnsupportedOperationException();
+        return fluxKwh;
     }
 
     /** @return la capacité de l'élément en kWh */
     public double capaciteKwh() {
-        throw new UnsupportedOperationException();
+        return capaciteKwh;
     }
 
     /**
@@ -42,6 +47,6 @@ public class CapaciteReseauDepasseeException extends AgoraException {
      * @return l'excédent de flux à ne pas faire passer (fluxKwh - capaciteKwh)
      */
     public double depassementKwh() {
-        throw new UnsupportedOperationException();
+        return fluxKwh - capaciteKwh;
     }
 }

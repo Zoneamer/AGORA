@@ -4,6 +4,7 @@ import fr.ensta.agora.reseau.ConditionsEnvironnementales;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Objects;
 
 /**
  * Branche « stocke » : équipements qui se chargent et se déchargent (batterie, véhicule V2G).
@@ -31,7 +32,19 @@ public abstract class EquipementStockage extends Equipement
     protected EquipementStockage(String id, double puissanceMax, double capaciteKwh,
                                  double niveauInitialKwh, double rendement) {
         super(id, puissanceMax);
-        // TODO : valider puis stocker
+        if (!Double.isFinite(capaciteKwh) || capaciteKwh <= 0.0) {
+            throw new IllegalArgumentException("La capacité doit être strictement positive.");
+        }
+        if (!Double.isFinite(niveauInitialKwh) || niveauInitialKwh < 0.0
+                || niveauInitialKwh > capaciteKwh) {
+            throw new IllegalArgumentException("Le niveau initial doit être compris entre zéro et la capacité.");
+        }
+        if (!Double.isFinite(rendement) || rendement <= 0.0 || rendement > 1.0) {
+            throw new IllegalArgumentException("Le rendement doit être compris dans ]0 ; 1].");
+        }
+        this.capaciteKwh = capaciteKwh;
+        this.niveauKwh = niveauInitialKwh;
+        this.rendement = rendement;
     }
 
     /**
@@ -45,7 +58,25 @@ public abstract class EquipementStockage extends Equipement
      * @return le bilan résiduel après action du stockage, à transmettre au marché
      */
     public double arbitrer(double bilanAutresKwh, ConditionsEnvironnementales conditions, Duration duree) {
-        throw new UnsupportedOperationException();
+        if (!Double.isFinite(bilanAutresKwh)) {
+            throw new IllegalArgumentException("Le bilan doit être fini.");
+        }
+        Objects.requireNonNull(conditions, "Les conditions ne peuvent pas être null.");
+        enHeures(duree);
+        if (!estDisponible(conditions.instant())) {
+            return bilanAutresKwh;
+        }
+        if (bilanAutresKwh > 0.0) {
+            double energieAbsorbable = consommerEnergie(conditions, duree);
+            double energieAbsorbee = stocker(Math.min(bilanAutresKwh, energieAbsorbable), duree);
+            return bilanAutresKwh - energieAbsorbee;
+        }
+        if (bilanAutresKwh < 0.0) {
+            double energieDisponible = produireEnergie(conditions, duree);
+            double energieFournie = destocker(Math.min(-bilanAutresKwh, energieDisponible), duree);
+            return bilanAutresKwh + energieFournie;
+        }
+        return 0.0;
     }
 
     /**
@@ -56,7 +87,8 @@ public abstract class EquipementStockage extends Equipement
      * @return true si on peut charger ou décharger
      */
     public boolean estDisponible(Instant instant) {
-        throw new UnsupportedOperationException();
+        Objects.requireNonNull(instant, "L'instant ne peut pas être null.");
+        return true;
     }
 
     /**
@@ -65,7 +97,9 @@ public abstract class EquipementStockage extends Equipement
      */
     @Override
     public double bilan(ConditionsEnvironnementales conditions, Duration duree) {
-        throw new UnsupportedOperationException();
+        Objects.requireNonNull(conditions, "Les conditions ne peuvent pas être null.");
+        enHeures(duree);
+        return 0.0;
     }
 
     /**
@@ -74,13 +108,19 @@ public abstract class EquipementStockage extends Equipement
      */
     @Override
     public double produireEnergie(ConditionsEnvironnementales conditions, Duration duree) {
-        throw new UnsupportedOperationException();
+        Objects.requireNonNull(conditions, "Les conditions ne peuvent pas être null.");
+        double heures = enHeures(duree);
+        if (!estDisponible(conditions.instant())) {
+            return 0.0;
+        }
+        return Math.min(niveauKwh * rendement, puissanceNominale() * heures);
     }
 
     /** @return la puissance de décharge maximale en kW (0 si indisponible ou vide) */
     @Override
     public double capaciteProduction(ConditionsEnvironnementales conditions) {
-        throw new UnsupportedOperationException();
+        Objects.requireNonNull(conditions, "Les conditions ne peuvent pas être null.");
+        return estDisponible(conditions.instant()) && niveauKwh > 0.0 ? puissanceNominale() : 0.0;
     }
 
     /**
@@ -89,13 +129,19 @@ public abstract class EquipementStockage extends Equipement
      */
     @Override
     public double consommerEnergie(ConditionsEnvironnementales conditions, Duration duree) {
-        throw new UnsupportedOperationException();
+        Objects.requireNonNull(conditions, "Les conditions ne peuvent pas être null.");
+        double heures = enHeures(duree);
+        if (!estDisponible(conditions.instant())) {
+            return 0.0;
+        }
+        double energiePourRemplir = Math.max(0.0, capaciteStockage() - niveauKwh) / rendement;
+        return Math.min(energiePourRemplir, puissanceNominale() * heures);
     }
 
     /** Même valeur que consommerEnergie : le besoin est ce qu'il reste à remplir. */
     @Override
     public double besoinEnergie(ConditionsEnvironnementales conditions, Duration duree) {
-        throw new UnsupportedOperationException();
+        return consommerEnergie(conditions, duree);
     }
 
     /**
@@ -104,7 +150,13 @@ public abstract class EquipementStockage extends Equipement
      */
     @Override
     public double stocker(double kwh, Duration duree) {
-        throw new UnsupportedOperationException();
+        verifierEnergieDemandee(kwh);
+        double energieMaximaleParPuissance = puissanceNominale() * enHeures(duree);
+        double energieMaximaleParCapacite = Math.max(0.0, capaciteStockage() - niveauKwh) / rendement;
+        double energieAcceptee = Math.min(kwh, Math.min(energieMaximaleParPuissance, energieMaximaleParCapacite));
+        niveauKwh += energieAcceptee * rendement;
+        niveauKwh = Math.min(niveauKwh, capaciteStockage());
+        return energieAcceptee;
     }
 
     /**
@@ -113,29 +165,45 @@ public abstract class EquipementStockage extends Equipement
      */
     @Override
     public double destocker(double kwh, Duration duree) {
-        throw new UnsupportedOperationException();
+        verifierEnergieDemandee(kwh);
+        double energieMaximaleParPuissance = puissanceNominale() * enHeures(duree);
+        double energieMaximaleDisponible = niveauKwh * rendement;
+        double energieRestituee = Math.min(kwh, Math.min(energieMaximaleParPuissance, energieMaximaleDisponible));
+        niveauKwh = Math.max(0.0, niveauKwh - energieRestituee / rendement);
+        return energieRestituee;
     }
 
     /** @return le niveau de charge actuel en kWh */
     @Override
     public double niveauStock() {
-        throw new UnsupportedOperationException();
+        return niveauKwh;
+    }
+
+    /** Limite le stock après une modification de capacité liée à l'usure. */
+    protected final void bornerStockParCapacite() {
+        niveauKwh = Math.min(niveauKwh, capaciteStockage());
     }
 
     /** @return la capacité utile en kWh (une sous-classe peut la réduire, ex. usure) */
     @Override
     public double capaciteStockage() {
-        throw new UnsupportedOperationException();
+        return capaciteKwh;
     }
 
     /** @return niveauStock() / capaciteStockage(), entre 0 et 1 */
     @Override
     public double etatDeCharge() {
-        throw new UnsupportedOperationException();
+        return niveauKwh / capaciteStockage();
     }
 
     /** @return le rendement de charge ou de décharge */
     public double rendement() {
-        throw new UnsupportedOperationException();
+        return rendement;
+    }
+
+    private static void verifierEnergieDemandee(double kwh) {
+        if (!Double.isFinite(kwh) || kwh < 0.0) {
+            throw new IllegalArgumentException("L'énergie demandée doit être finie et positive ou nulle.");
+        }
     }
 }

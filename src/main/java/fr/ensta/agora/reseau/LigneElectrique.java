@@ -13,12 +13,12 @@ import java.time.Duration;
  */
 public class LigneElectrique {
 
-    private String id;
-    private ZoneReseau zoneA;
-    private ZoneReseau zoneB;
-    private double longueurKm;
-    private double capaciteKw;
-    private double pertesParKm; // part perdue par km, ex. 0,002 = 0,2 % par km
+    private final String id;
+    private final ZoneReseau zoneA;
+    private final ZoneReseau zoneB;
+    private final double longueurKm;
+    private final double capaciteKw;
+    private final double pertesParKm; // part perdue par km, ex. 0,002 = 0,2 % par km
     private double fluxPasKwh;  // énergie déjà acceptée pendant le pas courant
 
     /**
@@ -32,7 +32,30 @@ public class LigneElectrique {
      */
     public LigneElectrique(String id, ZoneReseau zoneA, ZoneReseau zoneB, double longueurKm,
                            double capaciteKw, double pertesParKm) {
-        // TODO : valider puis stocker ; fluxPasKwh = 0
+        if (id == null || id.isBlank()) {
+            throw new IllegalArgumentException("L'identifiant de la ligne est obligatoire.");
+        }
+        if (zoneA == null || zoneB == null) {
+            throw new IllegalArgumentException("Les deux zones de la ligne sont obligatoires.");
+        }
+        if (zoneA == zoneB) {
+            throw new IllegalArgumentException("Une ligne doit relier deux zones différentes.");
+        }
+        if (!Double.isFinite(longueurKm) || longueurKm <= 0.0) {
+            throw new IllegalArgumentException("La longueur doit être finie et strictement positive.");
+        }
+        if (!Double.isFinite(capaciteKw) || capaciteKw <= 0.0) {
+            throw new IllegalArgumentException("La capacité doit être finie et strictement positive.");
+        }
+        if (!Double.isFinite(pertesParKm) || pertesParKm < 0.0 || pertesParKm >= 1.0) {
+            throw new IllegalArgumentException("Les pertes par kilomètre doivent être dans [0, 1[.");
+        }
+        this.id = id;
+        this.zoneA = zoneA;
+        this.zoneB = zoneB;
+        this.longueurKm = longueurKm;
+        this.capaciteKw = capaciteKw;
+        this.pertesParKm = pertesParKm;
     }
 
     /**
@@ -41,7 +64,7 @@ public class LigneElectrique {
      * @return un taux entre 0 et 1
      */
     public double tauxPerte() {
-        throw new UnsupportedOperationException();
+        return Math.min(1.0, pertesParKm * longueurKm);
     }
 
     /**
@@ -49,7 +72,8 @@ public class LigneElectrique {
      * @return l'énergie perdue en kWh : kwhInjectes × tauxPerte()
      */
     public double pertes(double kwhInjectes) {
-        throw new UnsupportedOperationException();
+        verifierEnergie(kwhInjectes);
+        return kwhInjectes * tauxPerte();
     }
 
     /**
@@ -61,7 +85,12 @@ public class LigneElectrique {
      * @throws CapaciteReseauDepasseeException si la capacité serait dépassée
      */
     public void verifierCapacite(double kwh, Duration duree) throws CapaciteReseauDepasseeException {
-        throw new UnsupportedOperationException();
+        verifierEnergie(kwh);
+        double capaciteKwh = capaciteKw * heures(duree);
+        double fluxDemande = fluxPasKwh + kwh;
+        if (fluxDemande > capaciteKwh) {
+            throw new CapaciteReseauDepasseeException(id, fluxDemande, capaciteKwh);
+        }
     }
 
     /**
@@ -72,7 +101,8 @@ public class LigneElectrique {
      * @throws CapaciteReseauDepasseeException si la capacité serait dépassée (rien n'est enregistré)
      */
     public void accepter(double kwh, Duration duree) throws CapaciteReseauDepasseeException {
-        throw new UnsupportedOperationException();
+        verifierCapacite(kwh, duree);
+        fluxPasKwh += kwh;
     }
 
     /**
@@ -80,12 +110,12 @@ public class LigneElectrique {
      * @return ce que la ligne peut encore faire passer sur ce pas, en kWh, >= 0
      */
     public double capaciteResiduelleKwh(Duration duree) {
-        throw new UnsupportedOperationException();
+        return Math.max(0.0, capaciteKw * heures(duree) - fluxPasKwh);
     }
 
     /** Remet fluxPasKwh à 0 ; appelé au début de chaque pas (via ReseauElectrique.reinitialiserPas). */
     public void reinitialiserPas() {
-        // TODO
+        fluxPasKwh = 0.0;
     }
 
     /**
@@ -94,36 +124,55 @@ public class LigneElectrique {
      * @throws IllegalArgumentException si zone n'est pas une extrémité de cette ligne
      */
     public ZoneReseau autreExtremite(ZoneReseau zone) {
-        throw new UnsupportedOperationException();
+        if (zone == zoneA) {
+            return zoneB;
+        }
+        if (zone == zoneB) {
+            return zoneA;
+        }
+        throw new IllegalArgumentException("La zone n'est pas une extrémité de cette ligne.");
     }
 
     /** @return l'identifiant de la ligne */
     public String id() {
-        throw new UnsupportedOperationException();
+        return id;
     }
 
     /** @return la première extrémité */
     public ZoneReseau zoneA() {
-        throw new UnsupportedOperationException();
+        return zoneA;
     }
 
     /** @return la seconde extrémité */
     public ZoneReseau zoneB() {
-        throw new UnsupportedOperationException();
+        return zoneB;
     }
 
     /** @return la longueur en km */
     public double longueurKm() {
-        throw new UnsupportedOperationException();
+        return longueurKm;
     }
 
     /** @return la puissance maximale en kW */
     public double capaciteKw() {
-        throw new UnsupportedOperationException();
+        return capaciteKw;
     }
 
     /** @return l'énergie déjà acceptée pendant le pas courant, en kWh */
     public double fluxPasKwh() {
-        throw new UnsupportedOperationException();
+        return fluxPasKwh;
+    }
+
+    private static void verifierEnergie(double kwh) {
+        if (!Double.isFinite(kwh) || kwh < 0.0) {
+            throw new IllegalArgumentException("L'énergie doit être finie et positive ou nulle.");
+        }
+    }
+
+    private static double heures(Duration duree) {
+        if (duree == null || duree.isZero() || duree.isNegative()) {
+            throw new IllegalArgumentException("La durée doit être strictement positive.");
+        }
+        return duree.getSeconds() / 3600.0 + duree.getNano() / 3_600_000_000_000.0;
     }
 }

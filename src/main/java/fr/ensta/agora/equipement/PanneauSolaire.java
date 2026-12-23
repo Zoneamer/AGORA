@@ -22,7 +22,14 @@ public class PanneauSolaire extends EquipementProducteur {
      */
     public PanneauSolaire(String id, double puissanceCrete, double surfaceM2, double rendement) {
         super(id, puissanceCrete);
-        // TODO : valider puis stocker surfaceM2 et rendement
+        if (!Double.isFinite(surfaceM2) || surfaceM2 <= 0.0) {
+            throw new IllegalArgumentException("La surface doit être strictement positive.");
+        }
+        if (!Double.isFinite(rendement) || rendement <= 0.0 || rendement > 1.0) {
+            throw new IllegalArgumentException("Le rendement doit être compris dans ]0 ; 1].");
+        }
+        this.surfaceM2 = surfaceM2;
+        this.rendement = rendement;
     }
 
     /**
@@ -32,7 +39,7 @@ public class PanneauSolaire extends EquipementProducteur {
      */
     @Override
     public double produireEnergie(ConditionsEnvironnementales conditions, Duration duree) {
-        throw new UnsupportedOperationException();
+        return capaciteProduction(conditions) * enHeures(duree);
     }
 
     /**
@@ -41,16 +48,20 @@ public class PanneauSolaire extends EquipementProducteur {
      */
     @Override
     public double capaciteProduction(ConditionsEnvironnementales conditions) {
-        throw new UnsupportedOperationException();
+        if (conditions == null) {
+            throw new NullPointerException("Les conditions ne peuvent pas être null.");
+        }
+        double puissanceDisponible = conditions.ensoleillement() * surfaceM2 * rendement / 1000.0;
+        return Math.min(puissanceNominale(), puissanceDisponible);
     }
 
     /** @return la surface en m² */
     public double surfaceM2() {
-        throw new UnsupportedOperationException();
+        return surfaceM2;
     }
 
     /** @return le rendement entre 0 et 1 */
     public double rendement() {
-        throw new UnsupportedOperationException();
+        return rendement;
     }
 }

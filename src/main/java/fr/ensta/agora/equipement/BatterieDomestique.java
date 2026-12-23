@@ -21,7 +21,11 @@ public class BatterieDomestique extends EquipementStockage {
     public BatterieDomestique(String id, double puissanceMax, double capaciteKwh,
                               double niveauInitialKwh, double rendement, int cyclesMax) {
         super(id, puissanceMax, capaciteKwh, niveauInitialKwh, rendement);
-        // TODO : valider puis stocker cyclesMax ; cyclesEquivalents = 0
+        if (cyclesMax <= 0) {
+            throw new IllegalArgumentException("Le nombre de cycles avant fin de vie doit être positif.");
+        }
+        this.cyclesMax = cyclesMax;
+        this.cyclesEquivalents = 0.0;
     }
 
     /**
@@ -30,13 +34,16 @@ public class BatterieDomestique extends EquipementStockage {
      */
     @Override
     public double stocker(double kwh, java.time.Duration duree) {
-        throw new UnsupportedOperationException();
+        double energieAcceptee = super.stocker(kwh, duree);
+        cyclesEquivalents += energieAcceptee * rendement() / super.capaciteStockage();
+        bornerStockParCapacite();
+        return energieAcceptee;
     }
 
     /** Surcharge : la capacité utile diminue avec l'usure (capacité neuve × etatSante()). */
     @Override
     public double capaciteStockage() {
-        throw new UnsupportedOperationException();
+        return super.capaciteStockage() * etatSante();
     }
 
     /**
@@ -46,11 +53,12 @@ public class BatterieDomestique extends EquipementStockage {
      * @return un coefficient entre 0 et 1
      */
     public double etatSante() {
-        throw new UnsupportedOperationException();
+        double fractionVie = Math.min(1.0, cyclesEquivalents / cyclesMax);
+        return 1.0 - 0.2 * fractionVie;
     }
 
     /** @return le nombre de cycles complets équivalents effectués */
     public double cyclesEquivalents() {
-        throw new UnsupportedOperationException();
+        return cyclesEquivalents;
     }
 }

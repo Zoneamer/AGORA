@@ -3,6 +3,7 @@ package fr.ensta.agora.equipement;
 import fr.ensta.agora.reseau.ConditionsEnvironnementales;
 
 import java.time.Duration;
+import java.util.Objects;
 
 /**
  * Branche « produit » : équipements dont le rôle est uniquement de fournir de l'énergie.
@@ -25,6 +26,6 @@ public abstract class EquipementProducteur extends Equipement implements Product
      */
     @Override
     public double bilan(ConditionsEnvironnementales conditions, Duration duree) {
-        throw new UnsupportedOperationException();
+        return produireEnergie(Objects.requireNonNull(conditions, "Les conditions ne peuvent pas être null."), duree);
     }
 }

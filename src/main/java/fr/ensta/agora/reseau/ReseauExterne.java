@@ -13,7 +13,7 @@ import fr.ensta.agora.commun.Montant;
  */
 public class ReseauExterne implements Contrepartie {
 
-    private String id;
+    private final String id;
     private Montant encaisse;
 
     /**
@@ -21,7 +21,11 @@ public class ReseauExterne implements Contrepartie {
      * @throws IllegalArgumentException si id est vide
      */
     public ReseauExterne(String id) {
-        // TODO : stocker id ; encaisse = Montant.zero()
+        if (id == null || id.isBlank()) {
+            throw new IllegalArgumentException("L'identifiant du réseau externe est obligatoire.");
+        }
+        this.id = id;
+        this.encaisse = Montant.zero();
     }
 
     /**
@@ -31,29 +35,35 @@ public class ReseauExterne implements Contrepartie {
      * @return toujours true
      */
     public boolean peutFournir(double kwh) {
-        throw new UnsupportedOperationException();
+        return true;
     }
 
     /** @return l'identifiant d'EDF */
     @Override
     public String identifiant() {
-        throw new UnsupportedOperationException();
+        return id;
     }
 
     /** Ajoute le montant à ce qu'EDF a encaissé (un membre lui a payé de l'énergie). */
     @Override
     public void crediter(Montant montant) {
-        // TODO
+        if (montant == null) {
+            throw new IllegalArgumentException("Le montant ne peut pas être null.");
+        }
+        encaisse = encaisse.ajouter(montant);
     }
 
     /** Retire le montant de ce qu'EDF a encaissé (EDF paierait de l'énergie reprise). Ne refuse jamais. */
     @Override
     public void debiter(Montant montant) {
-        // TODO
+        if (montant == null) {
+            throw new IllegalArgumentException("Le montant ne peut pas être null.");
+        }
+        encaisse = encaisse.soustraire(montant);
     }
 
     /** @return le cumul d'argent encaissé par EDF (pour les indicateurs) */
     public Montant encaisse() {
-        throw new UnsupportedOperationException();
+        return encaisse;
     }
 }

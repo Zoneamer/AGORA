@@ -3,6 +3,7 @@ package fr.ensta.agora.equipement;
 import fr.ensta.agora.reseau.ConditionsEnvironnementales;
 
 import java.time.Duration;
+import java.util.Objects;
 
 /**
  * Éolienne : la production suit une courbe de puissance en fonction de la vitesse du vent.
@@ -28,18 +29,36 @@ public class Eolienne extends EquipementProducteur {
     public Eolienne(String id, double puissanceNominale, double vitesseDemarrage,
                     double vitesseNominale, double vitesseCoupure) {
         super(id, puissanceNominale);
-        // TODO : valider puis stocker
+        if (!Double.isFinite(vitesseDemarrage) || !Double.isFinite(vitesseNominale)
+                || !Double.isFinite(vitesseCoupure)
+                || vitesseDemarrage < 0.0
+                || vitesseNominale <= vitesseDemarrage
+                || vitesseCoupure <= vitesseNominale) {
+            throw new IllegalArgumentException("Les vitesses de vent doivent être finies et strictement croissantes.");
+        }
+        this.vitesseDemarrage = vitesseDemarrage;
+        this.vitesseNominale = vitesseNominale;
+        this.vitesseCoupure = vitesseCoupure;
     }
 
     /** Production sur le pas : capaciteProduction(conditions) × durée en heures. */
     @Override
     public double produireEnergie(ConditionsEnvironnementales conditions, Duration duree) {
-        throw new UnsupportedOperationException();
+        return capaciteProduction(conditions) * enHeures(duree);
     }
 
     /** Puissance instantanée selon la courbe de puissance (en kW). */
     @Override
     public double capaciteProduction(ConditionsEnvironnementales conditions) {
-        throw new UnsupportedOperationException();
+        Objects.requireNonNull(conditions, "Les conditions ne peuvent pas être null.");
+        double vitesseVent = conditions.vitesseVent();
+        if (vitesseVent < vitesseDemarrage || vitesseVent > vitesseCoupure) {
+            return 0.0;
+        }
+        if (vitesseVent >= vitesseNominale) {
+            return puissanceNominale();
+        }
+        double fraction = (vitesseVent - vitesseDemarrage) / (vitesseNominale - vitesseDemarrage);
+        return puissanceNominale() * fraction;
     }
 }
