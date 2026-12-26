@@ -1,0 +1,4 @@
+-------------------------------------------------------------------------------
+Test set: fr.ensta.agora.membre.MembreCommunauteTest
+-------------------------------------------------------------------------------
+Tests run: 22, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.095 s -- in fr.ensta.agora.membre.MembreCommunauteTest

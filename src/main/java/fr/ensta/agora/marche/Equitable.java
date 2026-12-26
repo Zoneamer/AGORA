@@ -2,12 +2,15 @@ package fr.ensta.agora.marche;
 
 import fr.ensta.agora.reseau.ReseauElectrique;
 
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
- * Partage égalitaire : quand l'offre ne couvre pas toute la demande, chaque acheteur reçoit
- * d'abord la même quantité, plafonnée à ce qu'il a demandé. Ce qu'un petit acheteur n'utilise pas
- * est redistribué aux autres (principe du « partage à parts égales avec plafond »).
+ * Partage égalitaire : quand l'offre ne couvre pas toute la demande, chaque acheteur reçoit d'abord la même
+ * quantité, plafonnée à ce qu'il a demandé. Ce qu'un petit acheteur n'utilise pas est redistribué aux autres.
  * Protège les petits consommateurs, contrairement à la stratégie proportionnelle.
  */
 public class Equitable implements StrategieRepartition {
@@ -17,19 +20,35 @@ public class Equitable implements StrategieRepartition {
         // rien à initialiser
     }
 
-    /**
-     * Répète : part = énergie restante / nombre d'acheteurs non servis ; les acheteurs dont la
-     * demande est <= part sont servis complètement et sortent ; on recalcule la part pour les autres,
-     * jusqu'à stabilisation. Crée ensuite les transactions correspondantes.
-     */
     @Override
     public List<Transaction> repartir(List<Ordre> offres, List<Ordre> demandes, ReseauElectrique reseau) {
-        throw new UnsupportedOperationException();
+        double disponible = Appariements.offreLivrable(offres, demandes, reseau);
+        if (demandes.isEmpty() || disponible <= 0) {
+            return new ArrayList<>();
+        }
+        // Parts : on sert les plus petites demandes d'abord (plafonnées), le reste est partagé à égalité
+        List<Ordre> parTaille = new ArrayList<>(demandes);
+        parTaille.sort(Comparator.comparingDouble(Ordre::quantiteRestanteKwh));
+        Map<Ordre, Double> parts = new HashMap<>();
+        double reste = disponible;
+        int restants = parTaille.size();
+        for (Ordre demande : parTaille) {
+            double partEgale = reste / restants;
+            double part = Math.min(demande.quantiteRestanteKwh(), partEgale);
+            parts.put(demande, part);
+            reste -= part;
+            restants--;
+        }
+        List<Transaction> transactions = new ArrayList<>();
+        for (Ordre demande : demandes) {
+            Appariements.servir(demande, parts.get(demande), offres, reseau, transactions);
+        }
+        return transactions;
     }
 
     /** @return "Équitable" */
     @Override
     public String nom() {
-        throw new UnsupportedOperationException();
+        return "Équitable";
     }
 }

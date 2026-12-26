@@ -168,7 +168,7 @@ public class Main {
      */
     private static void lancerInterface(String[] args, GestionnaireCommunaute gestionnaire,
                                         ReseauElectrique reseau, AgoraEnergie agora) {
-        String mode = (args.length > 0) ? args[0].toLowerCase() : "cli";
+        String mode = (args.length > 0) ? args[0].toLowerCase() : "gui";
 
         switch (mode) {
             case "cli" -> new ConsoleApp(gestionnaire, reseau, agora, new Scanner(System.in), System.out).demarrer();

@@ -1,112 +1,175 @@
 package fr.ensta.agora.simulation;
 
+import fr.ensta.agora.agora.AgoraEnergie;
 import fr.ensta.agora.commun.Montant;
+import fr.ensta.agora.marche.StatutTransaction;
 import fr.ensta.agora.marche.Transaction;
 import fr.ensta.agora.membre.MembreCommunaute;
+import fr.ensta.agora.reseau.ReseauExterne;
 
+import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * Mesures de performance cumulées depuis le début de la simulation : autoconsommation,
- * énergie échangée, pertes, économies. Classe à part de GestionnaireCommunaute (SRP).
- * Seules les transactions EXECUTEE sont comptées.
- *
- * Scénario de référence pour les économies : sans communauté, chaque membre vendrait son surplus
- * à prixVenteReference et achèterait son déficit à prixAchatReference (ex. tarifs EDF 0,12 / 0,14).
- * Économie d'un membre = (gain réel net) - (gain de référence), où gain net = argent reçu - argent payé.
+ * Mesures de performance cumulées depuis le début de la simulation. Seules les transactions EXECUTEE
+ * sont comptées. Économie d'un membre = (gain réel net) - (gain du scénario sans communauté), où le
+ * scénario sans communauté vend le surplus à prixVenteReference et achète le déficit à prixAchatReference.
  */
 public class IndicateursPerformance {
 
-    private Montant prixVenteReference;
-    private Montant prixAchatReference;
+    private final Montant prixVenteReference;
+    private final Montant prixAchatReference;
     private double productionTotaleKwh;
     private double consommationTotaleKwh;
     private double energieRacheteeParAgoraKwh;
     private double energieFournieParEdfKwh;
     private double pertesTotalesKwh;
-    private Map<MembreCommunaute, Montant> gainsReels;
-    private Map<MembreCommunaute, Montant> gainsReference;
+    private final Map<MembreCommunaute, Montant> gainsReels = new HashMap<>();
+    private final Map<MembreCommunaute, Montant> gainsReference = new HashMap<>();
 
     /**
-     * @param prixVenteReference  prix auquel un membre vendrait son surplus sans la communauté (€/kWh)
-     * @param prixAchatReference  prix auquel il achèterait son déficit sans la communauté (€/kWh)
+     * @param prixVenteReference prix auquel un membre vendrait son surplus sans la communauté (€/kWh)
+     * @param prixAchatReference prix auquel il achèterait son déficit sans la communauté (€/kWh)
      * @throws IllegalArgumentException si un prix est null ou négatif
      */
     public IndicateursPerformance(Montant prixVenteReference, Montant prixAchatReference) {
-        // TODO : valider puis stocker ; cumuls à 0 ; deux tables vides
+        if (prixVenteReference == null || prixAchatReference == null
+                || prixVenteReference.estNegatif() || prixAchatReference.estNegatif()) {
+            throw new IllegalArgumentException("Les prix de référence sont obligatoires et positifs");
+        }
+        this.prixVenteReference = prixVenteReference;
+        this.prixAchatReference = prixAchatReference;
     }
 
     /**
-     * Intègre les résultats d'un pas. Appelée une fois par pas par GestionnaireCommunaute,
-     * après exécution et facturation :
-     *  - production et consommation du pas, lues dans le dernier relevé de l'Historique de chaque membre ;
-     *  - énergie rachetée par Agora : transactions EXECUTEE dont l'acheteur est une AgoraEnergie ;
-     *  - énergie fournie par EDF : transactions EXECUTEE dont le vendeur est un ReseauExterne ;
-     *  - pertes : somme de Transaction.pertes() ;
-     *  - gains réels : montantRecu et montantPaye enregistrés dans les transactions ;
-     *  - gains de référence : quantité injectée × prixVenteReference pour un vendeur,
-     *    quantité livrée × prixAchatReference pour un acheteur.
+     * Intègre les résultats d'un pas (une fois par pas, après exécution et facturation).
      *
      * @param membres      tous les membres de la communauté
      * @param transactions toutes les transactions du pas, tous statuts confondus
+     * @param instant      début du pas : un relevé d'historique d'un autre instant est périmé et ignoré
+     * @throws IllegalArgumentException si un paramètre est null
      */
-    public void enregistrerPas(List<MembreCommunaute> membres, List<Transaction> transactions) {
-        throw new UnsupportedOperationException();
+    public void enregistrerPas(List<MembreCommunaute> membres, List<Transaction> transactions, Instant instant) {
+        if (membres == null || transactions == null || instant == null) {
+            throw new IllegalArgumentException("Membres, transactions et instant sont obligatoires");
+        }
+        for (MembreCommunaute membre : membres) {
+            membre.historique().dernier()
+                    .filter(releve -> releve.instant().equals(instant))
+                    .ifPresent(releve -> {
+                        productionTotaleKwh += releve.productionKwh();
+                        consommationTotaleKwh += releve.consommationKwh();
+                    });
+        }
+        for (Transaction t : transactions) {
+            if (t.statut() == StatutTransaction.EXECUTEE) {
+                compterEnergies(t);
+                compterGains(t);
+            }
+        }
+    }
+
+    private void compterEnergies(Transaction t) {
+        if (t.acheteur() instanceof AgoraEnergie) {
+            energieRacheteeParAgoraKwh += t.quantiteInjectee();
+        }
+        if (t.vendeur() instanceof ReseauExterne) {
+            energieFournieParEdfKwh += t.quantiteLivree();
+        }
+        pertesTotalesKwh += t.pertes();
+    }
+
+    private void compterGains(Transaction t) {
+        if (t.montantPaye() == null || t.montantRecu() == null) {
+            return; // exécutée mais jamais réglée : compte pour les énergies, pas pour les gains
+        }
+        if (t.vendeur() instanceof MembreCommunaute vendeur) {
+            cumuler(gainsReels, vendeur, t.montantRecu());
+            cumuler(gainsReference, vendeur, prixVenteReference.multiplier(t.quantiteInjectee()));
+        }
+        if (t.acheteur() instanceof MembreCommunaute acheteur) {
+            cumuler(gainsReels, acheteur, t.montantPaye().oppose());
+            cumuler(gainsReference, acheteur, prixAchatReference.multiplier(t.quantiteLivree()).oppose());
+        }
+    }
+
+    private static void cumuler(Map<MembreCommunaute, Montant> table, MembreCommunaute membre, Montant montant) {
+        table.merge(membre, montant, Montant::ajouter);
     }
 
     /**
-     * Part de la production de la communauté qui n'a pas dû être revendue à Agora :
-     * 1 - (énergie rachetée par Agora / production totale). Les pertes en ligne sont ignorées
-     * ici (simplification à justifier).
-     *
-     * @return un taux entre 0 et 1, ou 0 si rien n'a été produit
+     * @return 1 - (énergie rachetée par Agora / production totale), bornée à [0 ; 1], ou 0 sans production
      */
     public double tauxAutoconsommation() {
-        throw new UnsupportedOperationException();
+        if (productionTotaleKwh <= 0) {
+            return 0.0;
+        }
+        double taux = 1.0 - energieRacheteeParAgoraKwh / productionTotaleKwh;
+        return Math.max(0.0, Math.min(1.0, taux));
     }
 
     /**
      * @param membre le membre concerné
-     * @return gain réel - gain de référence du membre depuis le début (négatif = perte par rapport
-     *         au scénario sans communauté) ; Montant.zero() si le membre est inconnu
+     * @return gain réel - gain de référence depuis le début ; zéro si le membre est inconnu
+     * @throws IllegalArgumentException si membre est null
      */
     public Montant economieMembre(MembreCommunaute membre) {
-        throw new UnsupportedOperationException();
+        if (membre == null) {
+            throw new IllegalArgumentException("Le membre est obligatoire");
+        }
+        return gainsReels.getOrDefault(membre, Montant.zero())
+                .soustraire(gainsReference.getOrDefault(membre, Montant.zero()));
     }
 
     /** @return la somme des économies de tous les membres */
     public Montant economieCommunaute() {
-        throw new UnsupportedOperationException();
+        Montant total = Montant.zero();
+        for (MembreCommunaute membre : gainsReels.keySet()) {
+            total = total.ajouter(economieMembre(membre));
+        }
+        for (MembreCommunaute membre : gainsReference.keySet()) {
+            if (!gainsReels.containsKey(membre)) {
+                total = total.ajouter(economieMembre(membre));
+            }
+        }
+        return total;
     }
 
-    /** @return la production cumulée de la communauté en kWh */
+    /** @return la production cumulée en kWh */
     public double productionTotaleKwh() {
-        throw new UnsupportedOperationException();
+        return productionTotaleKwh;
     }
 
-    /** @return la consommation cumulée de la communauté en kWh */
+    /** @return la consommation cumulée en kWh */
     public double consommationTotaleKwh() {
-        throw new UnsupportedOperationException();
+        return consommationTotaleKwh;
     }
 
     /** @return l'énergie rachetée par Agora depuis le début, en kWh */
     public double energieRacheteeParAgoraKwh() {
-        throw new UnsupportedOperationException();
+        return energieRacheteeParAgoraKwh;
     }
 
     /** @return l'énergie fournie par EDF depuis le début, en kWh */
     public double energieFournieParEdfKwh() {
-        throw new UnsupportedOperationException();
+        return energieFournieParEdfKwh;
     }
 
     /** @return les pertes en ligne cumulées en kWh */
     public double pertesTotalesKwh() {
-        throw new UnsupportedOperationException();
+        return pertesTotalesKwh;
     }
 
-    /** Remet tous les cumuls à zéro (pour relancer une simulation). */
+    /** Remet tous les cumuls à zéro. */
     public void reinitialiser() {
-        // TODO
+        productionTotaleKwh = 0;
+        consommationTotaleKwh = 0;
+        energieRacheteeParAgoraKwh = 0;
+        energieFournieParEdfKwh = 0;
+        pertesTotalesKwh = 0;
+        gainsReels.clear();
+        gainsReference.clear();
     }
 }

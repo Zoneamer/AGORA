@@ -1,3 +1,4 @@
+
 package fr.ensta.agora.agora;
 
 import fr.ensta.agora.commun.Contrepartie;
@@ -111,7 +112,7 @@ class AgoraEnergieTest {
         private double flux;
 
         CheminTest(ZoneReseau depart, ZoneReseau arrivee) {
-            super(depart, arrivee, List.of());
+            super(depart, arrivee, List.of(new fr.ensta.agora.reseau.LigneElectrique("L-TEST", depart, arrivee, 1.0, 1000.0, 0.0)));
         }
 
         @Override
@@ -453,3 +454,6 @@ class AgoraEnergieTest {
         assertThrows(SoldeInsuffisantException.class, () -> agora.debiter(Montant.de(2_000_000)));
     }
 }
+
+
+

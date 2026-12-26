@@ -1,3 +1,4 @@
+
 package fr.ensta.agora.membre;
 
 import fr.ensta.agora.commun.Montant;
@@ -278,7 +279,7 @@ class MembreCommunauteTest {
 
     @Test
     @DisplayName("setContrat rattache le contrat du membre, et refuse un contrat absent ou celui d'un autre")
-    void contrat() {
+    void contratDuMembre() {
         assertNull(membre.contrat());
         assertThrows(IllegalArgumentException.class, () -> membre.setContrat(null));
         assertThrows(IllegalArgumentException.class, () -> membre.setContrat(contrat(foyer("AUTRE"))));
@@ -298,3 +299,5 @@ class MembreCommunauteTest {
         assertNull(membre.zone());
     }
 }
+
+
