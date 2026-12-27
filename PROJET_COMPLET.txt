@@ -54,6 +54,7 @@ ARBORESCENCE DU PROJET
                             📄 OffreInvalideException.java
                             📄 SoldeInsuffisantException.java
                         📁 marche/
+                            📄 Appariements.java
                             📄 Equitable.java
                             📄 MarcheEnergie.java
                             📄 Ordre.java
@@ -90,7 +91,21 @@ ARBORESCENCE DU PROJET
                             📁 cli/
                                 📄 ConsoleApp.java
                             📁 gui/
+                                📄 BarreCommandes.java
                                 📄 FenetrePrincipaleFX.java
+                                📄 Formats.java
+                                📄 I18n.java
+                                📄 Instantane.java
+                                📄 PanneauIndicateurs.java
+                                📄 PanneauMarche.java
+                                📄 PresentateurSimulation.java
+                                📄 VueReseau.java
+        📁 resources/
+            📁 css/
+                📄 agora.css
+            📁 i18n/
+                📄 messages_en.properties
+                📄 messages_fr.properties
     📁 test/
         📁 java/
             📁 fr/
@@ -136,6 +151,11 @@ ARBORESCENCE DU PROJET
                             📄 HorlogeTest.java
                             📄 IndicateursPerformanceTest.java
                             📄 ResultatPasTest.java
+                        📁 testutil/
+                            📄 Doublures.java
+                        📁 ui/
+                            📁 cli/
+                                📄 ConsoleAppTest.java
 
 
 
@@ -365,7 +385,7 @@ public class Main {
      */
     private static void lancerInterface(String[] args, GestionnaireCommunaute gestionnaire,
                                         ReseauElectrique reseau, AgoraEnergie agora) {
-        String mode = (args.length > 0) ? args[0].toLowerCase() : "cli";
+        String mode = (args.length > 0) ? args[0].toLowerCase() : "gui";
 
         switch (mode) {
             case "cli" -> new ConsoleApp(gestionnaire, reseau, agora, new Scanner(System.in), System.out).demarrer();
@@ -1102,7 +1122,8 @@ public final class Montant implements Comparable<Montant> {
     /** Affichage en euros avec 2 décimales (ex. "0,14 €"). */
     @Override
     public String toString() {
-        return String.format(Locale.FRANCE, "%.2f €", valeur);
+        // Arrondir avant d'afficher évite « -0,00 € » pour un montant négatif inférieur au centime
+        return String.format(Locale.FRANCE, "%.2f €", valeur.setScale(2, RoundingMode.HALF_UP));
     }
 }
 
@@ -3295,6 +3316,134 @@ public class SoldeInsuffisantException extends AgoraException {
 
 
 ================================================================================
+FICHIER : src/main/java/fr/ensta/agora/marche/Appariements.java
+================================================================================
+
+package fr.ensta.agora.marche;
+
+import fr.ensta.agora.reseau.Chemin;
+import fr.ensta.agora.reseau.ReseauElectrique;
+import fr.ensta.agora.reseau.ZoneReseau;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * Outils communs aux stratégies de répartition (règle DRY) : trouver le lien entre deux ordres et
+ * transférer de l'énergie de l'un à l'autre en respectant la convention de pertes.
+ * Une OFFRE est en kWh injectés, une DEMANDE en kWh livrés.
+ */
+final class Appariements {
+
+    private Appariements() {
+    }
+
+    /** Lien physique entre l'offre et la demande : taux de perte et chemin (null dans une même zone). */
+    record Liaison(double tauxPerte, Chemin chemin) {
+    }
+
+    /**
+     * @return le lien entre les deux ordres, ou vide s'ils ne peuvent pas s'échanger (même membre, zone
+     *         inconnue, zones non reliées, prix limites incompatibles)
+     */
+    static Optional<Liaison> liaison(Ordre offre, Ordre demande, ReseauElectrique reseau) {
+        if (offre.membre() == demande.membre()) {
+            return Optional.empty();
+        }
+        if (demande.prixLimite().compareTo(offre.prixLimite()) < 0) {
+            return Optional.empty();
+        }
+        ZoneReseau depart = offre.zone();
+        ZoneReseau arrivee = demande.zone();
+        if (depart == null || arrivee == null) {
+            return Optional.empty();
+        }
+        if (depart == arrivee) {
+            return Optional.of(new Liaison(depart.tauxPerteLocal(), null));
+        }
+        if (reseau == null) {
+            return Optional.empty();
+        }
+        return reseau.cheminEntre(depart, arrivee)
+                .filter(chemin -> chemin.tauxPerte() < 1.0)
+                .map(chemin -> new Liaison(chemin.tauxPerte(), chemin));
+    }
+
+    /**
+     * Transfère de l'énergie de l'offre vers la demande, dans la limite de cibleLivreeKwh,
+     * de ce que la demande attend encore et de ce que l'offre peut encore injecter.
+     * Consomme les deux ordres et crée la Transaction PROPOSEE.
+     *
+     * @return la transaction, ou null si la quantité transférable est négligeable
+     */
+    static Transaction transferer(Ordre offre, Ordre demande, double cibleLivreeKwh, Liaison liaison, Instant instant) {
+        double energieRestante = 1.0 - liaison.tauxPerte();
+        double besoinLivre = Math.min(demande.quantiteRestanteKwh(), cibleLivreeKwh);
+        double injecte = Math.min(offre.quantiteRestanteKwh(), besoinLivre / energieRestante);
+        double livre = Math.min(injecte * energieRestante, demande.quantiteRestanteKwh());
+        if (injecte <= Ordre.TOLERANCE_KWH || livre <= Ordre.TOLERANCE_KWH) {
+            return null;
+        }
+        offre.consommer(injecte);
+        demande.consommer(livre);
+        return new Transaction(offre.membre(), demande.membre(), offre, demande, injecte, livre,
+                liaison.chemin(), instant);
+    }
+
+    /**
+     * Énergie que les offres peuvent livrer aux demandes : chaque offre, diminuée de sa perte moyenne vers
+     * les demandes avec lesquelles elle peut s'échanger. Sert à calculer les parts des stratégies de partage.
+     */
+    static double offreLivrable(List<Ordre> offres, List<Ordre> demandes, ReseauElectrique reseau) {
+        double total = 0.0;
+        for (Ordre offre : offres) {
+            double sommeTaux = 0.0;
+            int nb = 0;
+            for (Ordre demande : demandes) {
+                Optional<Liaison> liaison = liaison(offre, demande, reseau);
+                if (liaison.isPresent()) {
+                    sommeTaux += liaison.get().tauxPerte();
+                    nb++;
+                }
+            }
+            if (nb > 0) {
+                total += offre.quantiteRestanteKwh() * (1.0 - sommeTaux / nb);
+            }
+        }
+        return total;
+    }
+
+    /**
+     * Sert une demande jusqu'à cibleLivreeKwh en prélevant sur les offres compatibles, dans l'ordre de la liste.
+     * Les transactions créées sont ajoutées à resultat.
+     */
+    static void servir(Ordre demande, double cibleLivreeKwh, List<Ordre> offres, ReseauElectrique reseau,
+                       List<Transaction> resultat) {
+        double aServir = cibleLivreeKwh;
+        for (Ordre offre : offres) {
+            if (aServir <= Ordre.TOLERANCE_KWH) {
+                return;
+            }
+            if (offre.estSolde()) {
+                continue;
+            }
+            Optional<Liaison> liaison = liaison(offre, demande, reseau);
+            if (liaison.isEmpty()) {
+                continue;
+            }
+            Transaction transaction = transferer(offre, demande, aServir, liaison.get(), offre.instant());
+            if (transaction != null) {
+                resultat.add(transaction);
+                aServir -= transaction.quantiteLivree();
+            }
+        }
+    }
+}
+
+
+
+================================================================================
 FICHIER : src/main/java/fr/ensta/agora/marche/Equitable.java
 ================================================================================
 
@@ -3302,12 +3451,15 @@ package fr.ensta.agora.marche;
 
 import fr.ensta.agora.reseau.ReseauElectrique;
 
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
- * Partage égalitaire : quand l'offre ne couvre pas toute la demande, chaque acheteur reçoit
- * d'abord la même quantité, plafonnée à ce qu'il a demandé. Ce qu'un petit acheteur n'utilise pas
- * est redistribué aux autres (principe du « partage à parts égales avec plafond »).
+ * Partage égalitaire : quand l'offre ne couvre pas toute la demande, chaque acheteur reçoit d'abord la même
+ * quantité, plafonnée à ce qu'il a demandé. Ce qu'un petit acheteur n'utilise pas est redistribué aux autres.
  * Protège les petits consommateurs, contrairement à la stratégie proportionnelle.
  */
 public class Equitable implements StrategieRepartition {
@@ -3317,22 +3469,39 @@ public class Equitable implements StrategieRepartition {
         // rien à initialiser
     }
 
-    /**
-     * Répète : part = énergie restante / nombre d'acheteurs non servis ; les acheteurs dont la
-     * demande est <= part sont servis complètement et sortent ; on recalcule la part pour les autres,
-     * jusqu'à stabilisation. Crée ensuite les transactions correspondantes.
-     */
     @Override
     public List<Transaction> repartir(List<Ordre> offres, List<Ordre> demandes, ReseauElectrique reseau) {
-        throw new UnsupportedOperationException();
+        double disponible = Appariements.offreLivrable(offres, demandes, reseau);
+        if (demandes.isEmpty() || disponible <= 0) {
+            return new ArrayList<>();
+        }
+        // Parts : on sert les plus petites demandes d'abord (plafonnées), le reste est partagé à égalité
+        List<Ordre> parTaille = new ArrayList<>(demandes);
+        parTaille.sort(Comparator.comparingDouble(Ordre::quantiteRestanteKwh));
+        Map<Ordre, Double> parts = new HashMap<>();
+        double reste = disponible;
+        int restants = parTaille.size();
+        for (Ordre demande : parTaille) {
+            double partEgale = reste / restants;
+            double part = Math.min(demande.quantiteRestanteKwh(), partEgale);
+            parts.put(demande, part);
+            reste -= part;
+            restants--;
+        }
+        List<Transaction> transactions = new ArrayList<>();
+        for (Ordre demande : demandes) {
+            Appariements.servir(demande, parts.get(demande), offres, reseau, transactions);
+        }
+        return transactions;
     }
 
     /** @return "Équitable" */
     @Override
     public String nom() {
-        throw new UnsupportedOperationException();
+        return "Équitable";
     }
 }
+
 
 
 ================================================================================
@@ -3764,13 +3933,14 @@ package fr.ensta.agora.marche;
 
 import fr.ensta.agora.reseau.ReseauElectrique;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 /**
- * Partage l'énergie disponible au prorata des demandes : un acheteur qui demande deux fois plus
- * qu'un autre reçoit deux fois plus (dans la limite de ce que l'offre totale permet).
- * Si l'offre couvre toute la demande, chacun est servi entièrement. Sinon, chacun reçoit la même
- * fraction de sa demande.
+ * Partage l'énergie disponible au prorata des demandes. Si l'offre couvre toute la demande, chacun est servi
+ * entièrement ; sinon chacun reçoit la même fraction de sa demande, prélevée sur les offres dans l'ordre d'arrivée.
+ * Approximation assumée : l'offre disponible est comptée avec la perte moyenne de chaque offre vers les demandes.
  */
 public class Proportionnelle implements StrategieRepartition {
 
@@ -3779,22 +3949,28 @@ public class Proportionnelle implements StrategieRepartition {
         // rien à initialiser
     }
 
-    /**
-     * Calcule l'offre totale et la demande totale (en tenant compte des pertes), en déduit la
-     * fraction servie = min(1, offre / demande), puis crée pour chaque demande une ou plusieurs
-     * transactions couvrant cette fraction, prélevées sur les offres dans l'ordre d'arrivée.
-     */
     @Override
     public List<Transaction> repartir(List<Ordre> offres, List<Ordre> demandes, ReseauElectrique reseau) {
-        throw new UnsupportedOperationException();
+        double demandeTotale = demandes.stream().mapToDouble(Ordre::quantiteRestanteKwh).sum();
+        double offreLivrable = Appariements.offreLivrable(offres, demandes, reseau);
+        if (demandeTotale <= 0 || offreLivrable <= 0) {
+            return new ArrayList<>();
+        }
+        double fraction = Math.min(1.0, offreLivrable / demandeTotale);
+        List<Transaction> transactions = new ArrayList<>();
+        for (Ordre demande : demandes) {
+            Appariements.servir(demande, fraction * demande.quantiteRestanteKwh(), offres, reseau, transactions);
+        }
+        return transactions;
     }
 
     /** @return "Proportionnelle" */
     @Override
     public String nom() {
-        throw new UnsupportedOperationException();
+        return "Proportionnelle";
     }
 }
+
 
 
 ================================================================================
@@ -3805,13 +3981,15 @@ package fr.ensta.agora.marche;
 
 import fr.ensta.agora.reseau.ReseauElectrique;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
 
 /**
- * Privilégie les échanges qui perdent le moins d'énergie : on apparie d'abord les couples
- * offre/demande dont le chemin a les pertes cumulées les plus faibles (zones proches),
- * puis on passe aux plus lointains, jusqu'à épuisement des offres ou des demandes.
- * Algorithme glouton : simple, mais pas toujours globalement optimal (à signaler en soutenance).
+ * Privilégie les échanges qui perdent le moins d'énergie : on apparie d'abord les couples offre/demande
+ * dont le chemin a les pertes les plus faibles (zones proches), puis les plus lointains, jusqu'à
+ * épuisement des offres ou des demandes. Algorithme glouton : simple, mais pas toujours globalement optimal.
  */
 public class ProximiteMinPertes implements StrategieRepartition {
 
@@ -3820,35 +3998,47 @@ public class ProximiteMinPertes implements StrategieRepartition {
         // rien à initialiser
     }
 
+    private record Couple(Ordre offre, Ordre demande, Appariements.Liaison liaison) {
+    }
+
     /**
-     * Construit tous les couples compatibles (prix), les trie par pertes croissantes
-     * (pertes d'un chemin pour 1 kWh), puis apparie chaque couple dans l'ordre en transférant
-     * le maximum possible. En cas d'égalité de pertes, départage par l'instant de l'ordre.
+     * Construit tous les couples compatibles, les trie par pertes croissantes (puis par ordre d'arrivée
+     * de l'offre), puis apparie chaque couple en transférant le maximum possible.
      */
     @Override
     public List<Transaction> repartir(List<Ordre> offres, List<Ordre> demandes, ReseauElectrique reseau) {
-        throw new UnsupportedOperationException();
+        List<Couple> couples = new ArrayList<>();
+        for (Ordre offre : offres) {
+            for (Ordre demande : demandes) {
+                Optional<Appariements.Liaison> liaison = Appariements.liaison(offre, demande, reseau);
+                liaison.ifPresent(l -> couples.add(new Couple(offre, demande, l)));
+            }
+        }
+        // tri stable : à pertes égales, l'ordre d'arrivée des listes est conservé
+        couples.sort(Comparator.comparingDouble((Couple c) -> c.liaison().tauxPerte())
+                .thenComparing(c -> c.offre().instant()));
+
+        List<Transaction> transactions = new ArrayList<>();
+        for (Couple couple : couples) {
+            if (couple.offre().estSolde() || couple.demande().estSolde()) {
+                continue;
+            }
+            Transaction transaction = Appariements.transferer(couple.offre(), couple.demande(),
+                    couple.demande().quantiteRestanteKwh(), couple.liaison(), couple.offre().instant());
+            if (transaction != null) {
+                transactions.add(transaction);
+            }
+        }
+        return transactions;
     }
 
     /** @return "Proximité / min pertes" */
     @Override
     public String nom() {
-        throw new UnsupportedOperationException();
-    }
-
-    /**
-     * Calcule la part d'énergie perdue (0 à 1) entre les zones de deux ordres.
-     * Vaut la perte locale de la zone si c'est la même, ou la perte du Chemin sinon.
-     *
-     * @param offre   l'ordre de vente
-     * @param demande l'ordre d'achat
-     * @param reseau  le graphe (peut être null si même zone)
-     * @return le taux de perte entre 0 et 1
-     */
-    private double tauxPerte(Ordre offre, Ordre demande, ReseauElectrique reseau) {
-        throw new UnsupportedOperationException();
+        return "Proximité / min pertes";
     }
 }
+
 
 
 ================================================================================
@@ -6135,34 +6325,35 @@ package fr.ensta.agora.simulation;
 import fr.ensta.agora.reseau.ZoneReseau;
 
 import java.time.Instant;
+import java.util.Objects;
 
 /**
- * Événement anormal à signaler à l'utilisateur pendant un pas. Immuable (record).
- * Créée par GestionnaireCommunaute (jamais par le domaine bas niveau, qui lève des exceptions)
- * et transmise aux observateurs dans le ResultatPas.
+ * Événement anormal à signaler à l'utilisateur pendant un pas. Immuable.
  *
  * @param type    catégorie de l'alerte
  * @param zone    zone concernée, ou null si l'alerte n'est liée à aucune zone précise
  * @param instant début du pas pendant lequel l'alerte a été levée
- * @param message texte lisible par l'utilisateur (ex. "Ligne A-B saturée : 12,0 kWh refusés")
+ * @param message texte lisible par l'utilisateur
  */
 public record AlerteReseau(TypeAlerte type, ZoneReseau zone, Instant instant, String message) {
 
     /**
-     * Constructeur compact : valide les paramètres.
-     *
      * @throws NullPointerException si type, instant ou message est null
      */
     public AlerteReseau {
-        // TODO : valider
+        Objects.requireNonNull(type, "Le type d'alerte est obligatoire");
+        Objects.requireNonNull(instant, "L'instant de l'alerte est obligatoire");
+        Objects.requireNonNull(message, "Le message de l'alerte est obligatoire");
     }
 
-    /** Affichage lisible pour la CLI et les logs (type, zone, instant, message). */
+    /** Affichage lisible : « [SURCHARGE] ZX @ 2026-06-01T00:00:00Z : trop », ou « réseau » sans zone. */
     @Override
     public String toString() {
-        throw new UnsupportedOperationException();
+        String lieu = (zone == null) ? "réseau" : zone.id();
+        return "[" + type + "] " + lieu + " @ " + instant + " : " + message;
     }
 }
+
 
 
 ================================================================================
@@ -6203,38 +6394,47 @@ FICHIER : src/main/java/fr/ensta/agora/simulation/GestionnaireCommunaute.java
 package fr.ensta.agora.simulation;
 
 import fr.ensta.agora.agora.AgoraEnergie;
+import fr.ensta.agora.marche.StatutTransaction;
 import fr.ensta.agora.marche.Transaction;
 import fr.ensta.agora.membre.MembreCommunaute;
+import fr.ensta.agora.reseau.Chemin;
 import fr.ensta.agora.reseau.FournisseurMeteo;
 import fr.ensta.agora.reseau.ReseauElectrique;
 import fr.ensta.agora.reseau.ZoneReseau;
 
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
- * Chef d'orchestre : fait tourner la communauté pas à pas. Il calcule presque rien lui-même :
- * il enchaîne les étapes, délègue à Agora la collecte, le marché et la facturation, crée les
- * alertes à partir des résultats et prévient les observateurs (patron Observer).
- * Il ne connaît ni la console ni JavaFX : seulement l'interface EcouteurSimulation.
- * Il ne lève aucune exception vérifiée : les erreurs métier deviennent des alertes.
+ * Chef d'orchestre : fait tourner la communauté pas à pas. Il calcule presque rien lui-même : il enchaîne
+ * les étapes, délègue à Agora la collecte, le marché et la facturation, crée les alertes à partir des
+ * résultats et prévient les observateurs (patron Observer). Il ne connaît ni la console ni JavaFX.
  */
 public class GestionnaireCommunaute {
 
-    private AgoraEnergie agora;
-    private ReseauElectrique reseau;
-    private FournisseurMeteo meteo;
-    private Horloge horloge;
-    private IndicateursPerformance indicateurs;
-    private List<EcouteurSimulation> ecouteurs;
-    private List<AlerteReseau> alertes;
-    private List<Transaction> historiqueTransactions;
-    private Map<MembreCommunaute, Double> derniersBilans; // bilans du dernier pas, pour suggererMembre
+    private static final Logger JOURNAL = Logger.getLogger(GestionnaireCommunaute.class.getName());
+
+    private final AgoraEnergie agora;
+    private final ReseauElectrique reseau;
+    private final FournisseurMeteo meteo;
+    private final Horloge horloge;
+    private final IndicateursPerformance indicateurs;
+    private final List<EcouteurSimulation> ecouteurs = new ArrayList<>();
+    private final List<AlerteReseau> alertes = new ArrayList<>();
+    private final List<Transaction> historiqueTransactions = new ArrayList<>();
+    private Map<MembreCommunaute, Double> derniersBilans = new LinkedHashMap<>();
 
     /**
-     * Assemble la simulation (les objets sont créés par Main ou par les tests, puis injectés).
-     *
      * @param agora       l'opérateur central
      * @param reseau      le graphe des zones, qui contient aussi les membres
      * @param meteo       la source de météo
@@ -6244,26 +6444,47 @@ public class GestionnaireCommunaute {
      */
     public GestionnaireCommunaute(AgoraEnergie agora, ReseauElectrique reseau, FournisseurMeteo meteo,
                                   Horloge horloge, IndicateursPerformance indicateurs) {
-        // TODO : valider puis stocker ; créer les listes et la table vides
+        if (agora == null || reseau == null || meteo == null || horloge == null || indicateurs == null) {
+            throw new IllegalArgumentException("Agora, réseau, météo, horloge et indicateurs sont obligatoires");
+        }
+        this.agora = agora;
+        this.reseau = reseau;
+        this.meteo = meteo;
+        this.horloge = horloge;
+        this.indicateurs = indicateurs;
     }
 
     /**
-     * Exécute un pas de temps complet, dans cet ordre :
-     *  1. instant = horloge.instantCourant() ; reseau.reinitialiserPas() ;
-     *  2. météo : pour chaque zone, zone.mettreAJourConditions(meteo.conditionsPour(zone, instant)) ;
-     *  3. agora.collecterBilans(instant, pas) (les batteries agissent ici, une seule fois) ;
-     *  4. agora.genererOrdres(bilans, instant) : renvoie les membres écartés, qui donnent une
-     *     alerte CONTRAT_DEFAUT (Agora appelle aussi les crochets des StrategieTarification) ;
-     *  5. agora.repartir(instant) : niveaux 1, 2 et 3, exécution et facturation ;
-     *  6. alertes : chaque transaction REJETEE_RESEAU donne une alerte SURCHARGE ;
-     *  7. indicateurs.enregistrerPas(...) ;
-     *  8. conserve les transactions dans l'historique, construit le ResultatPas, notifie les
-     *     observateurs, puis horloge.avancer().
+     * Exécute un pas de temps complet : réseau remis à zéro, météo de chaque zone, collecte des bilans,
+     * génération des ordres, répartition, alertes, indicateurs, historique, notification, puis horloge.
+     * Si une étape échoue, l'exception remonte, l'horloge n'avance pas et rien n'est enregistré.
      *
      * @return ce qui s'est passé pendant le pas
      */
     public ResultatPas executerPas() {
-        throw new UnsupportedOperationException();
+        Instant instant = horloge.instantCourant();
+        Duration pas = horloge.pas();
+
+        reseau.reinitialiserPas();
+        for (ZoneReseau zone : reseau.zones()) {
+            zone.mettreAJourConditions(meteo.conditionsPour(zone, instant));
+        }
+        Map<MembreCommunaute, Double> bilansAgora = agora.collecterBilans(instant, pas);
+        List<MembreCommunaute> ecartes = agora.genererOrdres(bilansAgora, instant);
+        List<Transaction> transactions = agora.repartir(instant);
+
+        List<AlerteReseau> alertesDuPas = creerAlertes(transactions, ecartes, instant);
+        indicateurs.enregistrerPas(tousLesMembres(), transactions, instant);
+
+        historiqueTransactions.addAll(transactions);
+        alertes.addAll(alertesDuPas);
+        derniersBilans = ordonner(bilansAgora);
+
+        ResultatPas resultat = new ResultatPas(horloge.numeroPas() + 1, instant, pas, derniersBilans,
+                transactions, alertesDuPas, agora.soldeMaintenance());
+        notifier(resultat);
+        horloge.avancer();
+        return resultat;
     }
 
     /**
@@ -6273,17 +6494,32 @@ public class GestionnaireCommunaute {
      * @throws IllegalArgumentException si nbPas <= 0
      */
     public void lancerSimulation(int nbPas) {
-        // TODO : boucle sur executerPas, puis notifier la fin
+        if (nbPas <= 0) {
+            throw new IllegalArgumentException("Le nombre de pas doit être strictement positif (reçu : " + nbPas + ")");
+        }
+        for (int i = 0; i < nbPas; i++) {
+            executerPas();
+        }
+        for (EcouteurSimulation ecouteur : new ArrayList<>(ecouteurs)) {
+            try {
+                ecouteur.simulationTerminee();
+            } catch (RuntimeException e) {
+                JOURNAL.log(Level.WARNING, "Un observateur a échoué à la fin de la simulation", e);
+            }
+        }
     }
 
     /**
-     * Enregistre un observateur, prévenu à la fin de chaque pas.
-     *
-     * @param ecouteur l'observateur à ajouter
+     * @param ecouteur l'observateur à ajouter (sans effet s'il est déjà enregistré)
      * @throws IllegalArgumentException si ecouteur est null
      */
     public void ajouterEcouteur(EcouteurSimulation ecouteur) {
-        // TODO
+        if (ecouteur == null) {
+            throw new IllegalArgumentException("L'observateur est obligatoire");
+        }
+        if (!ecouteurs.contains(ecouteur)) {
+            ecouteurs.add(ecouteur);
+        }
     }
 
     /**
@@ -6291,79 +6527,147 @@ public class GestionnaireCommunaute {
      * @return true s'il était enregistré
      */
     public boolean retirerEcouteur(EcouteurSimulation ecouteur) {
-        throw new UnsupportedOperationException();
+        return ecouteurs.remove(ecouteur);
     }
 
     /**
-     * Conseil pour l'utilisateur : quel membre peut absorber un excédent ou combler un déficit.
-     * S'appuie sur les bilans du dernier pas (derniersBilans).
-     *  - kwh > 0 (excédent à placer) : le membre en déficit de la zone qui demande le plus ;
-     *  - kwh < 0 (déficit à combler) : le membre en surplus de la zone qui offre le plus.
-     * Si la zone n'a personne, cherche dans les zones voisines (la plus proche, donc la moins
-     * perdante, d'abord).
+     * Conseil : quel membre peut absorber un excédent (kwh > 0) ou combler un déficit (kwh < 0).
+     * S'appuie sur les bilans du dernier pas. Cherche d'abord dans la zone, puis dans les zones
+     * voisines, de la moins perdante à la plus perdante.
      *
      * @param zone zone de départ
      * @param kwh  quantité en kWh : positive pour un excédent, négative pour un déficit
-     * @return le membre conseillé, ou Optional.empty() si aucun pas n'a eu lieu ou si personne ne convient
+     * @return le membre conseillé, ou vide si aucun pas n'a eu lieu, si kwh est nul ou si personne ne convient
+     * @throws IllegalArgumentException si zone est null ou kwh n'est pas un nombre
      */
     public Optional<MembreCommunaute> suggererMembre(ZoneReseau zone, double kwh) {
-        throw new UnsupportedOperationException();
+        if (zone == null || Double.isNaN(kwh)) {
+            throw new IllegalArgumentException("La zone et la quantité (un nombre) sont obligatoires");
+        }
+        if (derniersBilans.isEmpty() || kwh == 0.0) {
+            return Optional.empty();
+        }
+        boolean excedent = kwh > 0;
+        Optional<MembreCommunaute> local = meilleurCandidat(zone, excedent);
+        if (local.isPresent()) {
+            return local;
+        }
+        List<ZoneReseau> voisines = new ArrayList<>();
+        Map<ZoneReseau, Double> pertes = new LinkedHashMap<>();
+        for (ZoneReseau autre : reseau.zones()) {
+            if (autre != zone) {
+                reseau.cheminEntre(zone, autre).ifPresent(chemin -> {
+                    voisines.add(autre);
+                    pertes.put(autre, chemin.tauxPerte());
+                });
+            }
+        }
+        voisines.sort(Comparator.comparingDouble(pertes::get));
+        for (ZoneReseau voisine : voisines) {
+            Optional<MembreCommunaute> candidat = meilleurCandidat(voisine, excedent);
+            if (candidat.isPresent()) {
+                return candidat;
+            }
+        }
+        return Optional.empty();
     }
 
     /** @return une vue non modifiable de toutes les alertes levées depuis le début */
     public List<AlerteReseau> alertes() {
-        throw new UnsupportedOperationException();
+        return Collections.unmodifiableList(alertes);
     }
 
-    /** @return une vue non modifiable de toutes les transactions depuis le début, tous statuts confondus */
+    /** @return une vue non modifiable de toutes les transactions depuis le début */
     public List<Transaction> historiqueTransactions() {
-        throw new UnsupportedOperationException();
+        return Collections.unmodifiableList(historiqueTransactions);
     }
 
     /** @return les indicateurs de performance cumulés */
     public IndicateursPerformance indicateurs() {
-        throw new UnsupportedOperationException();
+        return indicateurs;
     }
 
     /** @return l'horloge de la simulation */
     public Horloge horloge() {
-        throw new UnsupportedOperationException();
+        return horloge;
     }
 
-    /**
-     * Réunit les membres de toutes les zones du réseau (pour la collecte et les indicateurs).
-     *
-     * @return la liste de tous les membres
-     */
     private List<MembreCommunaute> tousLesMembres() {
-        throw new UnsupportedOperationException();
+        List<MembreCommunaute> membres = new ArrayList<>();
+        for (ZoneReseau zone : reseau.zones()) {
+            membres.addAll(zone.membres());
+        }
+        return membres;
     }
 
-    /**
-     * Transforme les transactions REJETEE_RESEAU en alertes SURCHARGE (zone déduite des ordres de
-     * la transaction) et les membres écartés en alertes CONTRAT_DEFAUT.
-     *
-     * @param transactions    transactions du pas
-     * @param membresEcartes  membres dont le contrat était invalide
-     * @param instant         début du pas
-     * @return les alertes créées (peut être vide)
-     */
-    private List<AlerteReseau> creerAlertes(List<Transaction> transactions,
-                                            List<MembreCommunaute> membresEcartes,
-                                            java.time.Instant instant) {
-        throw new UnsupportedOperationException();
+    /** Bilans rendus dans l'ordre des zones puis des membres ; ceux d'un membre hors réseau viennent à la fin. */
+    private Map<MembreCommunaute, Double> ordonner(Map<MembreCommunaute, Double> bilansAgora) {
+        Map<MembreCommunaute, Double> ordonnes = new LinkedHashMap<>();
+        for (MembreCommunaute membre : tousLesMembres()) {
+            if (bilansAgora.containsKey(membre)) {
+                ordonnes.put(membre, bilansAgora.get(membre));
+            }
+        }
+        bilansAgora.forEach(ordonnes::putIfAbsent);
+        return ordonnes;
     }
 
-    /**
-     * Envoie le résultat à chaque observateur. Une exception levée par un observateur ne doit pas
-     * interrompre la simulation ni empêcher les suivants d'être prévenus.
-     *
-     * @param resultat le résultat du pas
-     */
+    /** Le membre déficitaire (si excédent) le plus déficitaire, ou l'excédentaire le plus excédentaire. */
+    private Optional<MembreCommunaute> meilleurCandidat(ZoneReseau zone, boolean excedent) {
+        MembreCommunaute meilleur = null;
+        double meilleurBilan = 0.0;
+        for (MembreCommunaute membre : zone.membres()) {
+            Double bilan = derniersBilans.get(membre);
+            if (bilan == null) {
+                continue;
+            }
+            boolean convient = excedent ? bilan < 0 : bilan > 0;
+            boolean mieux = meilleur == null || (excedent ? bilan < meilleurBilan : bilan > meilleurBilan);
+            if (convient && mieux) {
+                meilleur = membre;
+                meilleurBilan = bilan;
+            }
+        }
+        return Optional.ofNullable(meilleur);
+    }
+
+    /** Alertes CONTRAT_DEFAUT d'abord, puis une alerte SURCHARGE par transaction rejetée par le réseau. */
+    private List<AlerteReseau> creerAlertes(List<Transaction> transactions, List<MembreCommunaute> membresEcartes,
+                                            Instant instant) {
+        List<AlerteReseau> creees = new ArrayList<>();
+        for (MembreCommunaute membre : membresEcartes) {
+            creees.add(new AlerteReseau(TypeAlerte.CONTRAT_DEFAUT, membre.zone(), instant,
+                    "Contrat absent ou expiré : " + membre.identifiant() + " est écarté de ce pas"));
+        }
+        for (Transaction transaction : transactions) {
+            if (transaction.statut() == StatutTransaction.REJETEE_RESEAU) {
+                ZoneReseau zone = null;
+                if (transaction.ordreOffre() != null) {
+                    zone = transaction.ordreOffre().zone();
+                } else if (transaction.ordreDemande() != null) {
+                    zone = transaction.ordreDemande().zone();
+                }
+                creees.add(new AlerteReseau(TypeAlerte.SURCHARGE, zone, instant,
+                        String.format(Locale.FRANCE, "Échange %s -> %s rejeté par le réseau : %.1f kWh refusés",
+                                transaction.vendeur().identifiant(), transaction.acheteur().identifiant(),
+                                transaction.quantiteInjectee())));
+            }
+        }
+        return creees;
+    }
+
+    /** Un observateur qui lève une exception n'empêche ni la simulation ni les observateurs suivants. */
     private void notifier(ResultatPas resultat) {
-        // TODO
+        for (EcouteurSimulation ecouteur : new ArrayList<>(ecouteurs)) {
+            try {
+                ecouteur.pasTermine(resultat);
+            } catch (RuntimeException e) {
+                JOURNAL.log(Level.WARNING, "Un observateur a échoué pendant un pas", e);
+            }
+        }
     }
 }
+
 
 
 ================================================================================
@@ -6376,77 +6680,78 @@ import java.time.Duration;
 import java.time.Instant;
 
 /**
- * Temps simulé : instant courant et durée d'un pas (une heure ou un jour). Tout le système lit
- * l'heure ici, jamais dans Instant.now(), pour que les simulations soient reproductibles.
- * Les instants sont en UTC. Convention : l'instant courant est le DÉBUT du pas à exécuter ;
- * avancer() est appelé à la fin du pas.
+ * Temps simulé : instant courant et durée d'un pas. Tout le système lit l'heure ici, jamais dans
+ * Instant.now(). Convention : l'instant courant est le DÉBUT du pas à exécuter ; avancer() est appelé
+ * à la fin du pas.
  */
 public class Horloge {
 
-    private Instant debut;
+    private final Instant debut;
+    private final Duration pas;
     private Instant courant;
-    private Duration pas;
     private int numeroPas;
 
     /**
      * @param debut instant de départ de la simulation
-     * @param pas   durée d'un pas, strictement positive (ex. Duration.ofHours(1))
+     * @param pas   durée d'un pas, strictement positive
      * @throws IllegalArgumentException si un paramètre est null ou si pas est nul ou négatif
      */
     public Horloge(Instant debut, Duration pas) {
-        // TODO : valider puis stocker ; courant = debut ; numeroPas = 0
+        if (debut == null || pas == null) {
+            throw new IllegalArgumentException("Le début et la durée du pas sont obligatoires");
+        }
+        if (pas.isZero() || pas.isNegative()) {
+            throw new IllegalArgumentException("La durée du pas doit être strictement positive");
+        }
+        this.debut = debut;
+        this.pas = pas;
+        this.courant = debut;
+        this.numeroPas = 0;
     }
 
-    /**
-     * Fabrique pratique : pas d'une heure.
-     *
-     * @param debut instant de départ
-     * @return une horloge horaire
-     */
+    /** @return une horloge à pas d'une heure */
     public static Horloge horaire(Instant debut) {
-        throw new UnsupportedOperationException();
+        return new Horloge(debut, Duration.ofHours(1));
     }
 
-    /**
-     * Fabrique pratique : pas d'un jour.
-     *
-     * @param debut instant de départ
-     * @return une horloge journalière
-     */
+    /** @return une horloge à pas d'un jour */
     public static Horloge journaliere(Instant debut) {
-        throw new UnsupportedOperationException();
+        return new Horloge(debut, Duration.ofHours(24));
     }
 
     /** Passe au pas suivant : courant = courant + pas, numeroPas augmente de 1. */
     public void avancer() {
-        // TODO
+        courant = courant.plus(pas);
+        numeroPas++;
     }
 
-    /** Revient au début de la simulation : courant = debut, numeroPas = 0. */
+    /** Revient au début de la simulation. */
     public void reinitialiser() {
-        // TODO
+        courant = debut;
+        numeroPas = 0;
     }
 
     /** @return le début du pas courant */
     public Instant instantCourant() {
-        throw new UnsupportedOperationException();
+        return courant;
     }
 
     /** @return la durée d'un pas */
     public Duration pas() {
-        throw new UnsupportedOperationException();
+        return pas;
     }
 
     /** @return le nombre de pas déjà terminés (0 avant le premier pas) */
     public int numeroPas() {
-        throw new UnsupportedOperationException();
+        return numeroPas;
     }
 
     /** @return l'instant de départ de la simulation */
     public Instant debut() {
-        throw new UnsupportedOperationException();
+        return debut;
     }
 }
+
 
 
 ================================================================================
@@ -6455,116 +6760,180 @@ FICHIER : src/main/java/fr/ensta/agora/simulation/IndicateursPerformance.java
 
 package fr.ensta.agora.simulation;
 
+import fr.ensta.agora.agora.AgoraEnergie;
 import fr.ensta.agora.commun.Montant;
+import fr.ensta.agora.marche.StatutTransaction;
 import fr.ensta.agora.marche.Transaction;
 import fr.ensta.agora.membre.MembreCommunaute;
+import fr.ensta.agora.reseau.ReseauExterne;
 
+import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * Mesures de performance cumulées depuis le début de la simulation : autoconsommation,
- * énergie échangée, pertes, économies. Classe à part de GestionnaireCommunaute (SRP).
- * Seules les transactions EXECUTEE sont comptées.
- *
- * Scénario de référence pour les économies : sans communauté, chaque membre vendrait son surplus
- * à prixVenteReference et achèterait son déficit à prixAchatReference (ex. tarifs EDF 0,12 / 0,14).
- * Économie d'un membre = (gain réel net) - (gain de référence), où gain net = argent reçu - argent payé.
+ * Mesures de performance cumulées depuis le début de la simulation. Seules les transactions EXECUTEE
+ * sont comptées. Économie d'un membre = (gain réel net) - (gain du scénario sans communauté), où le
+ * scénario sans communauté vend le surplus à prixVenteReference et achète le déficit à prixAchatReference.
  */
 public class IndicateursPerformance {
 
-    private Montant prixVenteReference;
-    private Montant prixAchatReference;
+    private final Montant prixVenteReference;
+    private final Montant prixAchatReference;
     private double productionTotaleKwh;
     private double consommationTotaleKwh;
     private double energieRacheteeParAgoraKwh;
     private double energieFournieParEdfKwh;
     private double pertesTotalesKwh;
-    private Map<MembreCommunaute, Montant> gainsReels;
-    private Map<MembreCommunaute, Montant> gainsReference;
+    private final Map<MembreCommunaute, Montant> gainsReels = new HashMap<>();
+    private final Map<MembreCommunaute, Montant> gainsReference = new HashMap<>();
 
     /**
-     * @param prixVenteReference  prix auquel un membre vendrait son surplus sans la communauté (€/kWh)
-     * @param prixAchatReference  prix auquel il achèterait son déficit sans la communauté (€/kWh)
+     * @param prixVenteReference prix auquel un membre vendrait son surplus sans la communauté (€/kWh)
+     * @param prixAchatReference prix auquel il achèterait son déficit sans la communauté (€/kWh)
      * @throws IllegalArgumentException si un prix est null ou négatif
      */
     public IndicateursPerformance(Montant prixVenteReference, Montant prixAchatReference) {
-        // TODO : valider puis stocker ; cumuls à 0 ; deux tables vides
+        if (prixVenteReference == null || prixAchatReference == null
+                || prixVenteReference.estNegatif() || prixAchatReference.estNegatif()) {
+            throw new IllegalArgumentException("Les prix de référence sont obligatoires et positifs");
+        }
+        this.prixVenteReference = prixVenteReference;
+        this.prixAchatReference = prixAchatReference;
     }
 
     /**
-     * Intègre les résultats d'un pas. Appelée une fois par pas par GestionnaireCommunaute,
-     * après exécution et facturation :
-     *  - production et consommation du pas, lues dans le dernier relevé de l'Historique de chaque membre ;
-     *  - énergie rachetée par Agora : transactions EXECUTEE dont l'acheteur est une AgoraEnergie ;
-     *  - énergie fournie par EDF : transactions EXECUTEE dont le vendeur est un ReseauExterne ;
-     *  - pertes : somme de Transaction.pertes() ;
-     *  - gains réels : montantRecu et montantPaye enregistrés dans les transactions ;
-     *  - gains de référence : quantité injectée × prixVenteReference pour un vendeur,
-     *    quantité livrée × prixAchatReference pour un acheteur.
+     * Intègre les résultats d'un pas (une fois par pas, après exécution et facturation).
      *
      * @param membres      tous les membres de la communauté
      * @param transactions toutes les transactions du pas, tous statuts confondus
+     * @param instant      début du pas : un relevé d'historique d'un autre instant est périmé et ignoré
+     * @throws IllegalArgumentException si un paramètre est null
      */
-    public void enregistrerPas(List<MembreCommunaute> membres, List<Transaction> transactions) {
-        throw new UnsupportedOperationException();
+    public void enregistrerPas(List<MembreCommunaute> membres, List<Transaction> transactions, Instant instant) {
+        if (membres == null || transactions == null || instant == null) {
+            throw new IllegalArgumentException("Membres, transactions et instant sont obligatoires");
+        }
+        for (MembreCommunaute membre : membres) {
+            membre.historique().dernier()
+                    .filter(releve -> releve.instant().equals(instant))
+                    .ifPresent(releve -> {
+                        productionTotaleKwh += releve.productionKwh();
+                        consommationTotaleKwh += releve.consommationKwh();
+                    });
+        }
+        for (Transaction t : transactions) {
+            if (t.statut() == StatutTransaction.EXECUTEE) {
+                compterEnergies(t);
+                compterGains(t);
+            }
+        }
+    }
+
+    private void compterEnergies(Transaction t) {
+        if (t.acheteur() instanceof AgoraEnergie) {
+            energieRacheteeParAgoraKwh += t.quantiteInjectee();
+        }
+        if (t.vendeur() instanceof ReseauExterne) {
+            energieFournieParEdfKwh += t.quantiteLivree();
+        }
+        pertesTotalesKwh += t.pertes();
+    }
+
+    private void compterGains(Transaction t) {
+        if (t.montantPaye() == null || t.montantRecu() == null) {
+            return; // exécutée mais jamais réglée : compte pour les énergies, pas pour les gains
+        }
+        if (t.vendeur() instanceof MembreCommunaute vendeur) {
+            cumuler(gainsReels, vendeur, t.montantRecu());
+            cumuler(gainsReference, vendeur, prixVenteReference.multiplier(t.quantiteInjectee()));
+        }
+        if (t.acheteur() instanceof MembreCommunaute acheteur) {
+            cumuler(gainsReels, acheteur, t.montantPaye().oppose());
+            cumuler(gainsReference, acheteur, prixAchatReference.multiplier(t.quantiteLivree()).oppose());
+        }
+    }
+
+    private static void cumuler(Map<MembreCommunaute, Montant> table, MembreCommunaute membre, Montant montant) {
+        table.merge(membre, montant, Montant::ajouter);
     }
 
     /**
-     * Part de la production de la communauté qui n'a pas dû être revendue à Agora :
-     * 1 - (énergie rachetée par Agora / production totale). Les pertes en ligne sont ignorées
-     * ici (simplification à justifier).
-     *
-     * @return un taux entre 0 et 1, ou 0 si rien n'a été produit
+     * @return 1 - (énergie rachetée par Agora / production totale), bornée à [0 ; 1], ou 0 sans production
      */
     public double tauxAutoconsommation() {
-        throw new UnsupportedOperationException();
+        if (productionTotaleKwh <= 0) {
+            return 0.0;
+        }
+        double taux = 1.0 - energieRacheteeParAgoraKwh / productionTotaleKwh;
+        return Math.max(0.0, Math.min(1.0, taux));
     }
 
     /**
      * @param membre le membre concerné
-     * @return gain réel - gain de référence du membre depuis le début (négatif = perte par rapport
-     *         au scénario sans communauté) ; Montant.zero() si le membre est inconnu
+     * @return gain réel - gain de référence depuis le début ; zéro si le membre est inconnu
+     * @throws IllegalArgumentException si membre est null
      */
     public Montant economieMembre(MembreCommunaute membre) {
-        throw new UnsupportedOperationException();
+        if (membre == null) {
+            throw new IllegalArgumentException("Le membre est obligatoire");
+        }
+        return gainsReels.getOrDefault(membre, Montant.zero())
+                .soustraire(gainsReference.getOrDefault(membre, Montant.zero()));
     }
 
     /** @return la somme des économies de tous les membres */
     public Montant economieCommunaute() {
-        throw new UnsupportedOperationException();
+        Montant total = Montant.zero();
+        for (MembreCommunaute membre : gainsReels.keySet()) {
+            total = total.ajouter(economieMembre(membre));
+        }
+        for (MembreCommunaute membre : gainsReference.keySet()) {
+            if (!gainsReels.containsKey(membre)) {
+                total = total.ajouter(economieMembre(membre));
+            }
+        }
+        return total;
     }
 
-    /** @return la production cumulée de la communauté en kWh */
+    /** @return la production cumulée en kWh */
     public double productionTotaleKwh() {
-        throw new UnsupportedOperationException();
+        return productionTotaleKwh;
     }
 
-    /** @return la consommation cumulée de la communauté en kWh */
+    /** @return la consommation cumulée en kWh */
     public double consommationTotaleKwh() {
-        throw new UnsupportedOperationException();
+        return consommationTotaleKwh;
     }
 
     /** @return l'énergie rachetée par Agora depuis le début, en kWh */
     public double energieRacheteeParAgoraKwh() {
-        throw new UnsupportedOperationException();
+        return energieRacheteeParAgoraKwh;
     }
 
     /** @return l'énergie fournie par EDF depuis le début, en kWh */
     public double energieFournieParEdfKwh() {
-        throw new UnsupportedOperationException();
+        return energieFournieParEdfKwh;
     }
 
     /** @return les pertes en ligne cumulées en kWh */
     public double pertesTotalesKwh() {
-        throw new UnsupportedOperationException();
+        return pertesTotalesKwh;
     }
 
-    /** Remet tous les cumuls à zéro (pour relancer une simulation). */
+    /** Remet tous les cumuls à zéro. */
     public void reinitialiser() {
-        // TODO
+        productionTotaleKwh = 0;
+        consommationTotaleKwh = 0;
+        energieRacheteeParAgoraKwh = 0;
+        energieFournieParEdfKwh = 0;
+        pertesTotalesKwh = 0;
+        gainsReels.clear();
+        gainsReference.clear();
     }
 }
+
 
 
 ================================================================================
@@ -6574,26 +6943,28 @@ FICHIER : src/main/java/fr/ensta/agora/simulation/ResultatPas.java
 package fr.ensta.agora.simulation;
 
 import fr.ensta.agora.commun.Montant;
+import fr.ensta.agora.marche.StatutTransaction;
 import fr.ensta.agora.marche.Transaction;
 import fr.ensta.agora.membre.MembreCommunaute;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
- * Ce qui s'est passé pendant un pas, envoyé aux observateurs (CLI, JavaFX).
- * Immuable : l'interface peut le garder sans risque de le voir changer sous ses pieds.
- * Les listes et la table sont copiées en lecture seule à la construction.
+ * Ce qui s'est passé pendant un pas, envoyé aux observateurs (CLI, JavaFX). Immuable.
  *
- * @param numeroPas          numéro du pas (1 pour le premier)
- * @param instant            début du pas
- * @param pas                durée du pas
- * @param bilans             bilan net de chaque membre en kWh (positif = surplus)
- * @param transactions       toutes les transactions du pas, tous statuts confondus
- * @param alertes            alertes levées pendant ce pas
- * @param soldeMaintenance   solde du compte de maintenance d'Agora à la fin du pas
+ * @param numeroPas        numéro du pas (1 pour le premier)
+ * @param instant          début du pas
+ * @param pas              durée du pas
+ * @param bilans           bilan net de chaque membre en kWh (positif = surplus), dans l'ordre d'insertion
+ * @param transactions     toutes les transactions du pas, tous statuts confondus
+ * @param alertes          alertes levées pendant ce pas
+ * @param soldeMaintenance solde du compte de maintenance d'Agora à la fin du pas
  */
 public record ResultatPas(int numeroPas, Instant instant, Duration pas,
                           Map<MembreCommunaute, Double> bilans,
@@ -6601,36 +6972,54 @@ public record ResultatPas(int numeroPas, Instant instant, Duration pas,
                           List<AlerteReseau> alertes,
                           Montant soldeMaintenance) {
 
-    /** Constructeur compact : valide et remplace les collections par des copies non modifiables. */
+    /**
+     * Valide et remplace les collections par des copies non modifiables.
+     * Les bilans gardent leur ordre d'insertion (Map.copyOf le mélangerait).
+     *
+     * @throws IllegalArgumentException si numeroPas est inférieur à 1
+     * @throws NullPointerException     si un composant est null
+     */
     public ResultatPas {
-        // TODO : Map.copyOf / List.copyOf
+        if (numeroPas < 1) {
+            throw new IllegalArgumentException("Le numéro de pas commence à 1 (reçu : " + numeroPas + ")");
+        }
+        Objects.requireNonNull(instant, "L'instant est obligatoire");
+        Objects.requireNonNull(pas, "La durée du pas est obligatoire");
+        Objects.requireNonNull(bilans, "Les bilans sont obligatoires");
+        Objects.requireNonNull(transactions, "Les transactions sont obligatoires");
+        Objects.requireNonNull(alertes, "Les alertes sont obligatoires");
+        Objects.requireNonNull(soldeMaintenance, "Le solde de maintenance est obligatoire");
+        bilans = Collections.unmodifiableMap(new LinkedHashMap<>(bilans));
+        transactions = List.copyOf(transactions);
+        alertes = List.copyOf(alertes);
     }
 
     /** @return les transactions au statut EXECUTEE */
     public List<Transaction> transactionsExecutees() {
-        throw new UnsupportedOperationException();
+        return transactions.stream().filter(t -> t.statut() == StatutTransaction.EXECUTEE).toList();
     }
 
     /** @return les transactions au statut REJETEE_RESEAU */
     public List<Transaction> transactionsRejetees() {
-        throw new UnsupportedOperationException();
+        return transactions.stream().filter(t -> t.statut() == StatutTransaction.REJETEE_RESEAU).toList();
     }
 
     /** @return la somme des quantités livrées des transactions EXECUTEE, en kWh */
     public double energieEchangeeKwh() {
-        throw new UnsupportedOperationException();
+        return transactionsExecutees().stream().mapToDouble(Transaction::quantiteLivree).sum();
     }
 
     /** @return la somme des pertes des transactions EXECUTEE, en kWh */
     public double pertesKwh() {
-        throw new UnsupportedOperationException();
+        return transactionsExecutees().stream().mapToDouble(Transaction::pertes).sum();
     }
 
     /** @return true si au moins une alerte a été levée pendant ce pas */
     public boolean aDesAlertes() {
-        throw new UnsupportedOperationException();
+        return !alertes.isEmpty();
     }
 }
+
 
 
 ================================================================================
@@ -6657,17 +7046,46 @@ FICHIER : src/main/java/fr/ensta/agora/ui/cli/ConsoleApp.java
 package fr.ensta.agora.ui.cli;
 
 import fr.ensta.agora.agora.AgoraEnergie;
+import fr.ensta.agora.commun.Montant;
+import fr.ensta.agora.commun.Offre;
+import fr.ensta.agora.commun.TypeOrdre;
+import fr.ensta.agora.contrat.Contrat;
+import fr.ensta.agora.contrat.PrixFixe;
+import fr.ensta.agora.equipement.BatterieDomestique;
+import fr.ensta.agora.equipement.ChauffeEau;
+import fr.ensta.agora.equipement.ConsommateurPassif;
+import fr.ensta.agora.equipement.Eolienne;
+import fr.ensta.agora.equipement.Equipement;
+import fr.ensta.agora.equipement.PanneauSolaire;
+import fr.ensta.agora.exception.OffreInvalideException;
+import fr.ensta.agora.marche.StatutTransaction;
 import fr.ensta.agora.marche.Transaction;
+import fr.ensta.agora.membre.Historique;
 import fr.ensta.agora.membre.MembreCommunaute;
+import fr.ensta.agora.membre.ProsommateurProfessionnel;
+import fr.ensta.agora.membre.ProsommateurResidentiel;
+import fr.ensta.agora.reseau.ConditionsEnvironnementales;
+import fr.ensta.agora.reseau.LigneElectrique;
 import fr.ensta.agora.reseau.ReseauElectrique;
 import fr.ensta.agora.reseau.ZoneReseau;
+import fr.ensta.agora.simulation.AlerteReseau;
 import fr.ensta.agora.simulation.EcouteurSimulation;
 import fr.ensta.agora.simulation.GestionnaireCommunaute;
+import fr.ensta.agora.simulation.IndicateursPerformance;
 import fr.ensta.agora.simulation.ResultatPas;
 
 import java.io.PrintStream;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.NoSuchElementException;
+import java.util.Optional;
 import java.util.Scanner;
+import java.util.function.Function;
 
 /**
  * Interface en ligne de commande : à développer EN PREMIER, avant la version JavaFX.
@@ -6684,15 +7102,28 @@ import java.util.Scanner;
  *  3. Voir les zones             7. Voir les indicateurs
  *  4. Voir un membre             8. Proposer une offre manuelle
  *                                9. Suggérer un membre
+ *                               10. Créer un membre
+ *                               11. Ajouter un équipement
  *  0. Quitter
  */
 public class ConsoleApp implements EcouteurSimulation {
 
-    private GestionnaireCommunaute gestionnaire;
-    private ReseauElectrique reseau;
-    private AgoraEnergie agora;
-    private Scanner entree;
-    private PrintStream sortie;
+    private static final DateTimeFormatter DATE =
+            DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm").withZone(ZoneOffset.UTC);
+    /** Numéro du dernier choix du menu. */
+    private static final int CHOIX_MAX = 11;
+    /** Nombre maximal de pas par lancement (plus d'un an en pas horaires). */
+    private static final int PAS_MAX = 10_000;
+    /** Nombre de transactions ou de relevés affichés. */
+    private static final int NB_RECENTS = 10;
+    /** Durée du contrat d'un membre créé en console. */
+    private static final Duration DUREE_CONTRAT = Duration.ofDays(365);
+
+    private final GestionnaireCommunaute gestionnaire;
+    private final ReseauElectrique reseau;
+    private final AgoraEnergie agora;
+    private final Scanner entree;
+    private final PrintStream sortie;
 
     /**
      * Branche la CLI sur la simulation et s'enregistre comme observateur
@@ -6707,7 +7138,15 @@ public class ConsoleApp implements EcouteurSimulation {
      */
     public ConsoleApp(GestionnaireCommunaute gestionnaire, ReseauElectrique reseau, AgoraEnergie agora,
                       Scanner entree, PrintStream sortie) {
-        // TODO : valider, stocker, gestionnaire.ajouterEcouteur(this)
+        if (gestionnaire == null || reseau == null || agora == null || entree == null || sortie == null) {
+            throw new IllegalArgumentException("Gestionnaire, réseau, Agora, entrée et sortie sont obligatoires");
+        }
+        this.gestionnaire = gestionnaire;
+        this.reseau = reseau;
+        this.agora = agora;
+        this.entree = entree;
+        this.sortie = sortie;
+        gestionnaire.ajouterEcouteur(this);
     }
 
     /**
@@ -6716,7 +7155,18 @@ public class ConsoleApp implements EcouteurSimulation {
      * doit jamais arrêter le programme : on affiche un message et on revient au menu.
      */
     public void demarrer() {
-        // TODO
+        sortie.println("AGORA-ÉNERGIE - simulateur de communauté énergétique");
+        try {
+            boolean continuer = true;
+            while (continuer) {
+                afficherMenu();
+                continuer = executerChoix(lireEntier("Votre choix : ", 0, CHOIX_MAX));
+            }
+        } catch (NoSuchElementException e) {
+            // Fin des saisies (Ctrl+D, ou fichier d'entrée terminé) : on quitte proprement
+            sortie.println();
+        }
+        sortie.println("Au revoir.");
     }
 
     /**
@@ -6725,25 +7175,26 @@ public class ConsoleApp implements EcouteurSimulation {
      */
     @Override
     public void pasTermine(ResultatPas resultat) {
-        // TODO : sortie.println(formaterResultatPas(resultat))
+        sortie.println(formaterResultatPas(resultat));
     }
 
     /** Observateur : affiche un message de fin et un résumé des indicateurs. */
     @Override
     public void simulationTerminee() {
-        // TODO
+        sortie.println("\n--- Simulation terminée ---");
+        actionAfficherIndicateurs();
     }
 
     // ----- Actions du menu -----
 
     /** Choix 1 : gestionnaire.executerPas(). L'affichage vient de pasTermine. */
     private void actionExecuterPas() {
-        // TODO
+        gestionnaire.executerPas();
     }
 
     /** Choix 2 : demande un nombre de pas strictement positif, puis gestionnaire.lancerSimulation(n). */
     private void actionLancerSimulation() {
-        // TODO
+        gestionnaire.lancerSimulation(lireEntier("Nombre de pas : ", 1, PAS_MAX));
     }
 
     /**
@@ -6751,7 +7202,24 @@ public class ConsoleApp implements EcouteurSimulation {
      * la capacité du transformateur, le flux du pas courant et la météo courante.
      */
     private void actionAfficherZones() {
-        // TODO
+        for (ZoneReseau zone : reseau.zones()) {
+            sortie.println(texte("%s : %d membre(s), transformateur %.1f kW, flux du dernier pas %.2f kWh",
+                    zone.id(), zone.membres().size(), zone.capaciteTransformateurKw(), zone.fluxPasKwh()));
+            ConditionsEnvironnementales meteo = zone.conditions();
+            if (meteo == null) {
+                sortie.println("    météo : inconnue avant le premier pas");
+            } else {
+                sortie.println(texte("    météo : soleil %.0f W/m², vent %.1f m/s, %.1f °C",
+                        meteo.ensoleillement(), meteo.vitesseVent(), meteo.temperature()));
+            }
+            for (MembreCommunaute membre : zone.membres()) {
+                sortie.println("    - " + membre + ", solde " + membre.solde());
+            }
+        }
+        for (LigneElectrique ligne : reseau.lignes()) {
+            sortie.println(texte("%s : %s <-> %s, %.1f km, %.1f kW, flux du dernier pas %.2f kWh", ligne.id(),
+                    ligne.zoneA().id(), ligne.zoneB().id(), ligne.longueurKm(), ligne.capaciteKw(), ligne.fluxPasKwh()));
+        }
     }
 
     /**
@@ -6759,17 +7227,49 @@ public class ConsoleApp implements EcouteurSimulation {
      * son solde, ses équipements et son dernier relevé d'historique.
      */
     private void actionAfficherMembre() {
-        // TODO
+        MembreCommunaute membre = choisirMembre();
+        sortie.println(membre);
+        sortie.println("    solde : " + membre.solde());
+        sortie.println("    économie depuis le début : " + gestionnaire.indicateurs().economieMembre(membre));
+        sortie.println("    équipements :");
+        if (membre.equipements().isEmpty()) {
+            sortie.println("      aucun");
+        }
+        for (Equipement equipement : membre.equipements()) {
+            sortie.println(texte("      - %s (%s, %.2f kW)", equipement.id(),
+                    equipement.getClass().getSimpleName(), equipement.puissanceNominale()));
+        }
+        List<Historique.Releve> releves = membre.historique().releves();
+        sortie.println("    derniers relevés :");
+        if (releves.isEmpty()) {
+            sortie.println("      aucun pas exécuté");
+        }
+        for (Historique.Releve releve : derniers(releves)) {
+            sortie.println(texte("      %s : production %.2f kWh, consommation %.2f kWh",
+                    DATE.format(releve.instant()), releve.productionKwh(), releve.consommationKwh()));
+        }
     }
 
     /** Choix 5 : affiche les N dernières transactions de gestionnaire.historiqueTransactions(). */
     private void actionAfficherTransactions() {
-        // TODO
+        List<Transaction> historique = gestionnaire.historiqueTransactions();
+        if (historique.isEmpty()) {
+            sortie.println("Aucune transaction pour l'instant.");
+        }
+        for (Transaction transaction : derniers(historique)) {
+            sortie.println(formaterTransaction(transaction));
+        }
     }
 
     /** Choix 6 : affiche gestionnaire.alertes(), la plus récente en dernier. */
     private void actionAfficherAlertes() {
-        // TODO
+        List<AlerteReseau> alertes = gestionnaire.alertes();
+        if (alertes.isEmpty()) {
+            sortie.println("Aucune alerte.");
+        }
+        for (AlerteReseau alerte : alertes) {
+            sortie.println(alerte);
+        }
     }
 
     /**
@@ -6777,7 +7277,15 @@ public class ConsoleApp implements EcouteurSimulation {
      * rachetée par Agora, l'énergie fournie par EDF, les pertes et agora.soldeMaintenance().
      */
     private void actionAfficherIndicateurs() {
-        // TODO
+        IndicateursPerformance indicateurs = gestionnaire.indicateurs();
+        sortie.println(texte("Autoconsommation collective : %.1f %%", indicateurs.tauxAutoconsommation() * 100));
+        sortie.println("Économies de la communauté  : " + indicateurs.economieCommunaute());
+        sortie.println(texte("Production / consommation   : %.2f / %.2f kWh",
+                indicateurs.productionTotaleKwh(), indicateurs.consommationTotaleKwh()));
+        sortie.println(texte("Énergie rachetée par Agora  : %.2f kWh", indicateurs.energieRacheteeParAgoraKwh()));
+        sortie.println(texte("Énergie fournie par EDF     : %.2f kWh", indicateurs.energieFournieParEdfKwh()));
+        sortie.println(texte("Pertes en ligne             : %.2f kWh", indicateurs.pertesTotalesKwh()));
+        sortie.println("Compte de maintenance Agora : " + agora.soldeMaintenance());
     }
 
     /**
@@ -6786,7 +7294,16 @@ public class ConsoleApp implements EcouteurSimulation {
      * validation (OffreInvalideException) sont affichées, pas relancées.
      */
     private void actionProposerOffre() {
-        // TODO
+        MembreCommunaute membre = choisirMembre();
+        int sens = lireEntier("1. Vendre   2. Acheter : ", 1, 2);
+        double kwh = lireDecimal("Quantité (kWh) : ");
+        double prix = lireDecimal("Prix limite (€/kWh) : ");
+        try {
+            membre.proposerOffre(new Offre(sens == 1 ? TypeOrdre.OFFRE : TypeOrdre.DEMANDE, kwh, Montant.de(prix)));
+            sortie.println("Offre enregistrée : elle sera traitée au prochain pas.");
+        } catch (OffreInvalideException e) {
+            sortie.println("Offre refusée : " + e.getMessage());
+        }
     }
 
     /**
@@ -6795,14 +7312,112 @@ public class ConsoleApp implements EcouteurSimulation {
      * ou un message si personne ne convient.
      */
     private void actionSuggererMembre() {
-        // TODO
+        ZoneReseau zone = choisirZone();
+        double kwh = lireDecimal("Quantité en kWh (positive = excédent, négative = déficit) : ");
+        Optional<MembreCommunaute> conseil = gestionnaire.suggererMembre(zone, kwh);
+        if (conseil.isPresent()) {
+            sortie.println("Membre conseillé : " + conseil.get());
+        } else {
+            sortie.println("Personne ne convient (il faut au moins un pas exécuté et une quantité non nulle).");
+        }
+    }
+
+    /**
+     * Choix 10 : crée un membre dans une zone, avec un contrat d'un an au tarif fixe standard.
+     * L'identifiant est attribué automatiquement.
+     */
+    private void actionCreerMembre() {
+        ZoneReseau zone = choisirZone();
+        int type = lireEntier("1. Résidentiel   2. Professionnel : ", 1, 2);
+        String nom = lireTexte("Nom : ");
+        Montant solde = Montant.de(lireDecimal("Solde initial (€) : "));
+        String id = prochainIdMembre();
+        MembreCommunaute membre;
+        if (type == 1) {
+            membre = new ProsommateurResidentiel(id, nom, solde, lireEntier("Nombre d'occupants : ", 1, 20));
+        } else {
+            Montant decouvert = Montant.de(lireDecimal("Découvert autorisé (€, négatif ou nul) : "));
+            double volume = lireDecimal("Volume maximal par pas (kWh) : ");
+            membre = new ProsommateurProfessionnel(id, nom, solde, decouvert, volume,
+                    lireTexte("Secteur d'activité : "));
+        }
+        zone.ajouterMembre(membre);
+        Instant debut = gestionnaire.horloge().instantCourant();
+        Contrat contrat = new Contrat("CTR-" + id, membre, debut, debut.plus(DUREE_CONTRAT), PrixFixe.standard());
+        membre.setContrat(contrat);
+        agora.enregistrerContrat(contrat);
+        sortie.println("Membre créé : " + membre + ". Ajoutez-lui des équipements avec le choix 11.");
+    }
+
+    /** Choix 11 : fait choisir un membre et un type d'équipement, demande ses paramètres et l'ajoute. */
+    private void actionAjouterEquipement() {
+        MembreCommunaute membre = choisirMembre();
+        sortie.println("1. Panneau solaire   2. Éolienne   3. Batterie   4. Chauffe-eau   5. Consommateur permanent");
+        int type = lireEntier("Type d'équipement : ", 1, 5);
+        double puissance = lireDecimal("Puissance (kW) : ");
+        Equipement equipement = switch (type) {
+            case 1 -> new PanneauSolaire(prochainIdEquipement(membre, "PV"), puissance,
+                    lireDecimal("Surface (m²) : "), lireDecimal("Rendement (0 à 1, ex. 0,2) : "));
+            case 2 -> new Eolienne(prochainIdEquipement(membre, "EOL"), puissance,
+                    lireDecimal("Vent de démarrage (m/s, ex. 3) : "), lireDecimal("Vent nominal (m/s, ex. 12) : "),
+                    lireDecimal("Vent de coupure (m/s, ex. 25) : "));
+            case 3 -> new BatterieDomestique(prochainIdEquipement(membre, "BAT"), puissance,
+                    lireDecimal("Capacité (kWh) : "), lireDecimal("Niveau initial (kWh) : "),
+                    lireDecimal("Rendement (0 à 1, ex. 0,95) : "), lireEntier("Cycles maximum : ", 1, 100_000));
+            case 4 -> new ChauffeEau(prochainIdEquipement(membre, "CE"), puissance,
+                    Duration.ofHours(lireEntier("Durée d'un cycle (h) : ", 1, 24)),
+                    lireDecimal("Volume (litres) : "), lireDecimal("Température cible (°C) : "));
+            default -> new ConsommateurPassif(prochainIdEquipement(membre, "CONSO"), puissance,
+                    lireDecimal("Part du temps en marche (0 à 1) : "));
+        };
+        membre.ajouterEquipement(equipement);
+        sortie.println("Équipement " + equipement.id() + " ajouté à " + membre.nom() + ".");
+    }
+
+    /**
+     * Exécute un choix du menu. Une erreur métier ou un paramètre refusé par le domaine est affiché,
+     * puis on revient au menu.
+     *
+     * @param choix numéro choisi, déjà validé
+     * @return false si l'utilisateur veut quitter
+     */
+    private boolean executerChoix(int choix) {
+        try {
+            switch (choix) {
+                case 0 -> {
+                    return false;
+                }
+                case 1 -> actionExecuterPas();
+                case 2 -> actionLancerSimulation();
+                case 3 -> actionAfficherZones();
+                case 4 -> actionAfficherMembre();
+                case 5 -> actionAfficherTransactions();
+                case 6 -> actionAfficherAlertes();
+                case 7 -> actionAfficherIndicateurs();
+                case 8 -> actionProposerOffre();
+                case 9 -> actionSuggererMembre();
+                case 10 -> actionCreerMembre();
+                default -> actionAjouterEquipement();
+            }
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            sortie.println("Action impossible : " + e.getMessage());
+        }
+        return true;
     }
 
     // ----- Affichage -----
 
     /** Affiche le menu et l'invite de saisie. */
     private void afficherMenu() {
-        // TODO
+        sortie.println();
+        sortie.println("===== Pas terminés : " + gestionnaire.horloge().numeroPas() + " | prochain pas : "
+                + DATE.format(gestionnaire.horloge().instantCourant()) + " UTC =====");
+        sortie.println(" 1. Exécuter un pas           7. Voir les indicateurs");
+        sortie.println(" 2. Lancer N pas              8. Proposer une offre manuelle");
+        sortie.println(" 3. Voir les zones            9. Suggérer un membre");
+        sortie.println(" 4. Voir un membre           10. Créer un membre");
+        sortie.println(" 5. Transactions récentes    11. Ajouter un équipement");
+        sortie.println(" 6. Voir les alertes          0. Quitter");
     }
 
     /**
@@ -6813,7 +7428,20 @@ public class ConsoleApp implements EcouteurSimulation {
      * @return le texte à afficher
      */
     private String formaterResultatPas(ResultatPas resultat) {
-        throw new UnsupportedOperationException();
+        double bilan = resultat.bilans().values().stream().mapToDouble(Double::doubleValue).sum();
+        long annulees = resultat.transactions().stream()
+                .filter(t -> t.statut() == StatutTransaction.ANNULEE).count();
+        StringBuilder resume = new StringBuilder();
+        resume.append(texte("Pas %d (%s UTC) : bilan %+.2f kWh, échangé %.2f kWh, pertes %.2f kWh%n",
+                resultat.numeroPas(), DATE.format(resultat.instant()), bilan,
+                resultat.energieEchangeeKwh(), resultat.pertesKwh()));
+        resume.append(texte("    transactions : %d exécutée(s), %d rejetée(s), %d annulée(s) ; alertes : %d",
+                resultat.transactionsExecutees().size(), resultat.transactionsRejetees().size(),
+                annulees, resultat.alertes().size()));
+        for (AlerteReseau alerte : resultat.alertes()) {
+            resume.append(System.lineSeparator()).append("    ! ").append(alerte);
+        }
+        return resume.toString();
     }
 
     /**
@@ -6824,10 +7452,77 @@ public class ConsoleApp implements EcouteurSimulation {
      * @return une ligne de texte
      */
     private String formaterTransaction(Transaction transaction) {
-        throw new UnsupportedOperationException();
+        // Transaction.toString donne déjà l'id, les parties, les quantités et le statut : on ajoute la date
+        return DATE.format(transaction.instant()) + " " + transaction;
+    }
+
+    /** Met en forme avec la virgule décimale française, quel que soit le réglage de la machine. */
+    private static String texte(String format, Object... valeurs) {
+        return String.format(Locale.FRANCE, format, valeurs);
+    }
+
+    /** @return les NB_RECENTS derniers éléments d'une liste, dans le même ordre */
+    private static <T> List<T> derniers(List<T> elements) {
+        return elements.subList(Math.max(0, elements.size() - NB_RECENTS), elements.size());
+    }
+
+    // ----- Identifiants automatiques -----
+
+    /** @return le premier identifiant « MEMBRE-xx » libre dans la communauté */
+    private String prochainIdMembre() {
+        List<String> pris = tousLesMembres().stream().map(MembreCommunaute::identifiant).toList();
+        return premierLibre("MEMBRE", pris);
+    }
+
+    /** @return le premier identifiant libre chez ce membre pour ce préfixe, ex. « PV-02 » */
+    private String prochainIdEquipement(MembreCommunaute membre, String prefixe) {
+        return premierLibre(prefixe, membre.equipements().stream().map(Equipement::id).toList());
+    }
+
+    /** @return « prefixe-01 », « prefixe-02 »... : le premier qui n'est pas dans la liste des ids pris */
+    private static String premierLibre(String prefixe, List<String> pris) {
+        int numero = 1;
+        while (pris.contains(texte("%s-%02d", prefixe, numero))) {
+            numero++;
+        }
+        return texte("%s-%02d", prefixe, numero);
     }
 
     // ----- Lecture des entrées -----
+
+    /**
+     * Lit une ligne non vide, en redemandant tant qu'elle est vide.
+     *
+     * @param invite texte affiché avant la saisie
+     * @return la saisie, sans espaces autour
+     * @throws NoSuchElementException s'il n'y a plus rien à lire (attrapée par demarrer)
+     */
+    private String lireTexte(String invite) {
+        while (true) {
+            sortie.print(invite);
+            sortie.flush();
+            String saisie = entree.nextLine().trim();
+            if (!saisie.isEmpty()) {
+                return saisie;
+            }
+            sortie.println("Saisie vide.");
+        }
+    }
+
+    /**
+     * Affiche une liste numérotée à partir de 1 et fait choisir un élément.
+     *
+     * @param invite   texte affiché avant la saisie
+     * @param elements éléments proposés, au moins un
+     * @param libelle  texte à afficher pour un élément
+     * @return l'élément choisi
+     */
+    private <T> T choisir(String invite, List<T> elements, Function<T, String> libelle) {
+        for (int i = 0; i < elements.size(); i++) {
+            sortie.println("  " + (i + 1) + ". " + libelle.apply(elements.get(i)));
+        }
+        return elements.get(lireEntier(invite, 1, elements.size()) - 1);
+    }
 
     /**
      * Lit un entier entre min et max, en redemandant tant que la saisie est invalide.
@@ -6838,7 +7533,18 @@ public class ConsoleApp implements EcouteurSimulation {
      * @return l'entier saisi
      */
     private int lireEntier(String invite, int min, int max) {
-        throw new UnsupportedOperationException();
+        while (true) {
+            String saisie = lireTexte(invite);
+            try {
+                int valeur = Integer.parseInt(saisie);
+                if (valeur >= min && valeur <= max) {
+                    return valeur;
+                }
+            } catch (NumberFormatException e) {
+                // Pas un entier : même message que pour une valeur hors bornes
+            }
+            sortie.println("Saisie invalide : entrez un entier entre " + min + " et " + max + ".");
+        }
     }
 
     /**
@@ -6848,7 +7554,18 @@ public class ConsoleApp implements EcouteurSimulation {
      * @return le nombre saisi
      */
     private double lireDecimal(String invite) {
-        throw new UnsupportedOperationException();
+        while (true) {
+            String saisie = lireTexte(invite).replace(',', '.');
+            try {
+                double valeur = Double.parseDouble(saisie);
+                if (Double.isFinite(valeur)) { // parseDouble accepte « NaN » et « Infinity »
+                    return valeur;
+                }
+            } catch (NumberFormatException e) {
+                // Pas un nombre : on redemande
+            }
+            sortie.println("Saisie invalide : entrez un nombre, par exemple 2,5.");
+        }
     }
 
     /**
@@ -6857,7 +7574,11 @@ public class ConsoleApp implements EcouteurSimulation {
      * @return le membre choisi
      */
     private MembreCommunaute choisirMembre() {
-        throw new UnsupportedOperationException();
+        List<MembreCommunaute> membres = tousLesMembres();
+        if (membres.isEmpty()) {
+            throw new IllegalStateException("La communauté n'a encore aucun membre");
+        }
+        return choisir("Numéro du membre : ", membres, MembreCommunaute::toString);
     }
 
     /**
@@ -6866,7 +7587,10 @@ public class ConsoleApp implements EcouteurSimulation {
      * @return la zone choisie
      */
     private ZoneReseau choisirZone() {
-        throw new UnsupportedOperationException();
+        if (reseau.zones().isEmpty()) {
+            throw new IllegalStateException("Le réseau n'a aucune zone");
+        }
+        return choisir("Numéro de la zone : ", reseau.zones(), ZoneReseau::id);
     }
 
     /**
@@ -6875,9 +7599,119 @@ public class ConsoleApp implements EcouteurSimulation {
      * @return la liste de tous les membres
      */
     private List<MembreCommunaute> tousLesMembres() {
-        throw new UnsupportedOperationException();
+        List<MembreCommunaute> membres = new ArrayList<>();
+        for (ZoneReseau zone : reseau.zones()) {
+            membres.addAll(zone.membres());
+        }
+        return membres;
     }
 }
+
+
+
+================================================================================
+FICHIER : src/main/java/fr/ensta/agora/ui/gui/BarreCommandes.java
+================================================================================
+
+package fr.ensta.agora.ui.gui;
+
+import javafx.geometry.Insets;
+import javafx.geometry.Pos;
+import javafx.scene.control.Button;
+import javafx.scene.control.ComboBox;
+import javafx.scene.control.Label;
+import javafx.scene.control.Slider;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
+import javafx.util.StringConverter;
+
+import java.util.Locale;
+
+/**
+ * Barre du haut : boutons de pilotage, vitesse, date simulée et choix de la langue.
+ * Elle ne contient aucune logique métier : elle appelle le {@link PresentateurSimulation}.
+ */
+public final class BarreCommandes extends HBox {
+
+    private final Label horloge = new Label();
+
+    /**
+     * @param presentateur le présentateur à piloter
+     */
+    public BarreCommandes(PresentateurSimulation presentateur) {
+        setSpacing(10);
+        setPadding(new Insets(8, 12, 8, 12));
+        setAlignment(Pos.CENTER_LEFT);
+        getStyleClass().add("barre");
+
+        Button unPas = new Button();
+        unPas.textProperty().bind(I18n.lier("barre.un_pas"));
+        unPas.setOnAction(e -> presentateur.unPas());
+        unPas.disableProperty().bind(presentateur.enMarcheProperty());
+
+        Button lancer = new Button();
+        lancer.textProperty().bind(I18n.lier("barre.lancer"));
+        lancer.setOnAction(e -> presentateur.demarrer());
+        lancer.disableProperty().bind(presentateur.enMarcheProperty());
+
+        Button pause = new Button();
+        pause.textProperty().bind(I18n.lier("barre.pause"));
+        pause.setOnAction(e -> presentateur.arreter());
+        pause.disableProperty().bind(presentateur.enMarcheProperty().not());
+
+        Label etiquetteVitesse = new Label();
+        etiquetteVitesse.textProperty().bind(I18n.lier("barre.vitesse"));
+        Slider vitesse = new Slider(1, 10, 4);
+        vitesse.setPrefWidth(120);
+        vitesse.valueProperty().addListener((o, ancien, nouveau) -> presentateur.definirDelaiMs(delai(nouveau.doubleValue())));
+        presentateur.definirDelaiMs(delai(vitesse.getValue()));
+
+        Region espace = new Region();
+        HBox.setHgrow(espace, Priority.ALWAYS);
+
+        ComboBox<Locale> langue = new ComboBox<>();
+        langue.getItems().addAll(Locale.FRENCH, Locale.ENGLISH);
+        langue.setValue(I18n.locale());
+        langue.setConverter(new StringConverter<>() {
+            @Override
+            public String toString(Locale locale) {
+                return locale == null ? "" : "fr".equals(locale.getLanguage()) ? "Français" : "English";
+            }
+
+            @Override
+            public Locale fromString(String texte) {
+                return null;
+            }
+        });
+        langue.valueProperty().addListener((o, ancien, nouveau) -> {
+            if (nouveau != null) {
+                I18n.definirLocale(nouveau);
+            }
+        });
+
+        getChildren().addAll(unPas, lancer, pause, etiquetteVitesse, vitesse, espace, horloge, langue);
+    }
+
+    /**
+     * Met à jour l'affichage du numéro de pas et de la date simulée.
+     *
+     * @param instantane le dernier état publié
+     */
+    public void afficher(Instantane instantane) {
+        if (instantane.initial()) {
+            horloge.setText(I18n.t("barre.pret", Formats.instant(instantane.instant())));
+        } else {
+            horloge.setText(I18n.t("barre.horloge", instantane.numeroPas(), Formats.instant(instantane.instant())));
+        }
+    }
+
+    /** Curseur 1 (lent, 1000 ms) à 10 (rapide, 100 ms). */
+    private static int delai(double valeurCurseur) {
+        return (int) (1100 - 100 * valeurCurseur);
+    }
+}
+
 
 
 ================================================================================
@@ -7015,8 +7849,1188 @@ public class FenetrePrincipaleFX extends Application {
 
 
 ================================================================================
+FICHIER : src/main/java/fr/ensta/agora/ui/gui/Formats.java
+================================================================================
+
+package fr.ensta.agora.ui.gui;
+
+import fr.ensta.agora.commun.Montant;
+
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+
+/** Mise en forme des énergies, pourcentages, montants et dates selon la langue courante. */
+final class Formats {
+
+    private static final DateTimeFormatter DATE =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneOffset.UTC);
+
+    private static final DateTimeFormatter DATE_COURTE =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneOffset.UTC);
+
+    private Formats() {
+    }
+
+    /** @return une énergie en kWh avec 2 décimales */
+    static String kwh(double valeur) {
+        return String.format(I18n.locale(), "%.2f kWh", valeur);
+    }
+
+    /** @return une énergie en kWh avec son signe (+ surplus, - déficit) */
+    static String kwhSigne(double valeur) {
+        return String.format(I18n.locale(), "%+.2f kWh", valeur);
+    }
+
+    /** @return un ratio (0 à 1) en pourcentage */
+    static String pourcent(double ratio) {
+        return String.format(I18n.locale(), "%.1f %%", ratio * 100);
+    }
+
+    /** @return un montant en euros, ou un tiret si le montant est absent */
+    static String euros(Montant montant) {
+        if (montant == null) {
+            return "-";
+        }
+        return String.format(I18n.locale(), "%.2f €", montant.valeur().doubleValue());
+    }
+
+    /** @return une date simulée, toujours en UTC, ou un tiret si absente */
+    static String instant(Instant instant) {
+        return instant == null ? "-" : DATE.format(instant) + " UTC";
+    }
+
+    /** @return une date simulée sans suffixe, pour les tableaux où la place manque */
+    static String instantCourt(Instant instant) {
+        return instant == null ? "-" : DATE_COURTE.format(instant);
+    }
+}
+
+
+
+================================================================================
+FICHIER : src/main/java/fr/ensta/agora/ui/gui/I18n.java
+================================================================================
+
+package fr.ensta.agora.ui.gui;
+
+import javafx.beans.binding.Bindings;
+import javafx.beans.binding.StringBinding;
+import javafx.beans.property.ObjectProperty;
+import javafx.beans.property.SimpleObjectProperty;
+
+import java.util.Locale;
+import java.util.MissingResourceException;
+import java.util.ResourceBundle;
+
+/**
+ * Internationalisation de l'interface (français et anglais).
+ * <p>
+ * La langue courante est une propriété observable : un texte obtenu par {@link #lier(String, Object...)}
+ * se met à jour tout seul quand l'utilisateur change de langue, sans reconstruire la fenêtre.
+ * Les textes sont dans {@code src/main/resources/i18n/messages_fr.properties} et {@code messages_en.properties}.
+ */
+public final class I18n {
+
+    private static final String BUNDLE = "i18n.messages";
+    private static final ObjectProperty<Locale> LOCALE = new SimpleObjectProperty<>(Locale.FRENCH);
+
+    private I18n() {
+    }
+
+    /** @return la propriété observable de la langue courante */
+    public static ObjectProperty<Locale> localeProperty() {
+        return LOCALE;
+    }
+
+    /** @return la langue courante */
+    public static Locale locale() {
+        return LOCALE.get();
+    }
+
+    /**
+     * Change la langue de l'interface.
+     *
+     * @param locale la nouvelle langue (Locale.FRENCH ou Locale.ENGLISH)
+     */
+    public static void definirLocale(Locale locale) {
+        LOCALE.set(locale);
+    }
+
+    /**
+     * Donne le texte associé à une clé dans la langue courante.
+     * Si des arguments sont fournis, le texte est un modèle {@link String#format} (%s, %d, %.1f).
+     *
+     * @param cle  la clé du fichier de messages
+     * @param args les valeurs à insérer (facultatif)
+     * @return le texte, ou "!cle!" si la clé n'existe pas (pour repérer l'oubli sans planter)
+     */
+    public static String t(String cle, Object... args) {
+        String modele;
+        try {
+            modele = ResourceBundle.getBundle(BUNDLE, locale()).getString(cle);
+        } catch (MissingResourceException e) {
+            return "!" + cle + "!";
+        }
+        return args.length == 0 ? modele : String.format(locale(), modele, args);
+    }
+
+    /**
+     * Crée un texte observable qui suit la langue courante, à lier à un composant :
+     * {@code bouton.textProperty().bind(I18n.lier("barre.pause"))}.
+     *
+     * @param cle  la clé du fichier de messages
+     * @param args les valeurs à insérer (facultatif)
+     * @return une liaison de chaîne
+     */
+    public static StringBinding lier(String cle, Object... args) {
+        return Bindings.createStringBinding(() -> t(cle, args), LOCALE);
+    }
+}
+
+
+
+================================================================================
+FICHIER : src/main/java/fr/ensta/agora/ui/gui/Instantane.java
+================================================================================
+
+package fr.ensta.agora.ui.gui;
+
+import fr.ensta.agora.agora.AgoraEnergie;
+import fr.ensta.agora.commun.Montant;
+import fr.ensta.agora.commun.TypeOrdre;
+import fr.ensta.agora.marche.Ordre;
+import fr.ensta.agora.marche.StatutTransaction;
+import fr.ensta.agora.marche.Transaction;
+import fr.ensta.agora.membre.Historique;
+import fr.ensta.agora.membre.MembreCommunaute;
+import fr.ensta.agora.reseau.LigneElectrique;
+import fr.ensta.agora.reseau.ReseauElectrique;
+import fr.ensta.agora.reseau.ZoneReseau;
+import fr.ensta.agora.simulation.AlerteReseau;
+import fr.ensta.agora.simulation.GestionnaireCommunaute;
+import fr.ensta.agora.simulation.Horloge;
+import fr.ensta.agora.simulation.IndicateursPerformance;
+import fr.ensta.agora.simulation.ResultatPas;
+import fr.ensta.agora.simulation.TypeAlerte;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Photographie immuable de l'état de la simulation à la fin d'un pas, destinée à l'affichage.
+ * <p>
+ * Pourquoi une copie : la simulation tourne dans un thread à part et modifie les objets du domaine à chaque pas
+ * (flux des lignes remis à zéro, soldes, historiques). L'écran lit cette copie, jamais le domaine directement,
+ * ce qui évite les lectures incohérentes entre deux threads. La capture est faite dans le thread de simulation.
+ *
+ * @param numeroPas          numéro du pas, ou -1 pour l'état initial (avant le premier pas)
+ * @param instant            date simulée du pas
+ * @param pas                durée du pas
+ * @param zones              les zones du réseau et leur bilan
+ * @param lignes             les lignes et leur flux
+ * @param membres            les membres, leur bilan du pas et leur solde
+ * @param transactions       l'historique complet des transactions
+ * @param ordres             les ordres qui ont participé aux transactions de ce pas
+ * @param alertes            l'historique complet des alertes
+ * @param indicateurs        les indicateurs cumulés
+ * @param energieEchangeeKwh énergie échangée pendant ce pas
+ * @param pertesPasKwh       pertes en ligne pendant ce pas
+ */
+public record Instantane(int numeroPas, Instant instant, Duration pas,
+                         List<VueZone> zones, List<VueLigne> lignes, List<VueMembre> membres,
+                         List<VueTransaction> transactions, List<VueOrdre> ordres, List<VueAlerte> alertes,
+                         VueIndicateurs indicateurs, double energieEchangeeKwh, double pertesPasKwh) {
+
+    /** Zone du réseau. */
+    public record VueZone(String id, double capaciteKw, double bilanKwh) {
+    }
+
+    /** Ligne électrique entre deux zones ; le flux et la capacité sont en kWh sur la durée du pas. */
+    public record VueLigne(String id, String zoneA, String zoneB, double longueurKm,
+                           double fluxKwh, double capaciteKwh) {
+        /** @return le taux de charge de la ligne (0 = vide, 1 = saturée) */
+        public double charge() {
+            return capaciteKwh <= 0 ? 0 : fluxKwh / capaciteKwh;
+        }
+    }
+
+    /** Membre de la communauté. */
+    public record VueMembre(String id, String nom, String categorie, String zone,
+                            double bilanKwh, Montant solde) {
+    }
+
+    /** Transaction entre deux contreparties. */
+    public record VueTransaction(String id, Instant instant, String vendeur, String acheteur,
+                                 double injecteKwh, double livreKwh, double pertesKwh,
+                                 StatutTransaction statut, Montant paye, Montant recu) {
+    }
+
+    /** Ordre d'achat ou de vente. */
+    public record VueOrdre(String id, TypeOrdre type, String membre, String zone,
+                           double initialKwh, double restantKwh, Montant prixLimite) {
+    }
+
+    /** Alerte réseau. */
+    public record VueAlerte(TypeAlerte type, String zone, Instant instant, String message) {
+    }
+
+    /** Indicateurs de performance cumulés. */
+    public record VueIndicateurs(double autoconsommation, Montant economie, Montant margeAgora,
+                                 double productionKwh, double consommationKwh, double pertesTotalesKwh,
+                                 double rachatAgoraKwh, double fourniEdfKwh) {
+        /** @return des indicateurs à zéro, pour l'état initial */
+        static VueIndicateurs vide() {
+            return new VueIndicateurs(0, null, null, 0, 0, 0, 0, 0);
+        }
+    }
+
+    /** Copie défensive des listes pour que l'instantané soit réellement immuable. */
+    public Instantane {
+        zones = List.copyOf(zones);
+        lignes = List.copyOf(lignes);
+        membres = List.copyOf(membres);
+        transactions = List.copyOf(transactions);
+        ordres = List.copyOf(ordres);
+        alertes = List.copyOf(alertes);
+    }
+
+    /** @return true si c'est l'état initial, avant tout pas de simulation */
+    public boolean initial() {
+        return numeroPas < 0;
+    }
+
+    /**
+     * Photographie l'état juste après un pas. À appeler dans le thread qui exécute la simulation.
+     *
+     * @param resultat     le résultat renvoyé par {@code executerPas()}
+     * @param gestionnaire le gestionnaire (historiques, alertes, indicateurs)
+     * @param reseau       le réseau (zones, lignes, membres)
+     * @param agora        l'opérateur (marge de maintenance)
+     * @return l'instantané correspondant
+     */
+    public static Instantane capturer(ResultatPas resultat, GestionnaireCommunaute gestionnaire,
+                                      ReseauElectrique reseau, AgoraEnergie agora) {
+        List<Transaction> duPas = new ArrayList<>(resultat.transactionsExecutees());
+        duPas.addAll(resultat.transactionsRejetees());
+        IndicateursPerformance ind = gestionnaire.indicateurs();
+        VueIndicateurs indicateurs = new VueIndicateurs(
+                ind.tauxAutoconsommation(), ind.economieCommunaute(), agora.soldeMaintenance(),
+                ind.productionTotaleKwh(), ind.consommationTotaleKwh(), ind.pertesTotalesKwh(),
+                ind.energieRacheteeParAgoraKwh(), ind.energieFournieParEdfKwh());
+        return construire(resultat.numeroPas(), resultat.instant(), resultat.pas(), duPas,
+                indicateurs, resultat.energieEchangeeKwh(), resultat.pertesKwh(), gestionnaire, reseau);
+    }
+
+    /**
+     * Photographie l'état initial, avant le premier pas (aucune transaction, indicateurs à zéro).
+     *
+     * @param gestionnaire le gestionnaire
+     * @param reseau       le réseau
+     * @return l'instantané initial
+     */
+    public static Instantane initial(GestionnaireCommunaute gestionnaire, ReseauElectrique reseau) {
+        Horloge horloge = gestionnaire.horloge();
+        return construire(-1, horloge.instantCourant(), horloge.pas(), List.of(),
+                VueIndicateurs.vide(), 0, 0, gestionnaire, reseau);
+    }
+
+    private static Instantane construire(int numeroPas, Instant instant, Duration pas, List<Transaction> duPas,
+                                         VueIndicateurs indicateurs, double echange, double pertes,
+                                         GestionnaireCommunaute gestionnaire, ReseauElectrique reseau) {
+        List<VueZone> zones = new ArrayList<>();
+        List<VueMembre> membres = new ArrayList<>();
+        for (ZoneReseau zone : reseau.zones()) {
+            double bilanZone = 0;
+            for (MembreCommunaute m : zone.membres()) {
+                double bilan = m.historique().dernier().map(Historique.Releve::bilan).orElse(0.0);
+                bilanZone += bilan;
+                membres.add(new VueMembre(m.identifiant(), m.nom(), m.categorie(), zone.id(), bilan, m.solde()));
+            }
+            zones.add(new VueZone(zone.id(), zone.capaciteTransformateurKw(), bilanZone));
+        }
+
+        double heures = pas.toSeconds() / 3600.0;
+        List<VueLigne> lignes = new ArrayList<>();
+        for (LigneElectrique l : reseau.lignes()) {
+            lignes.add(new VueLigne(l.id(), l.zoneA().id(), l.zoneB().id(), l.longueurKm(),
+                    l.fluxPasKwh(), l.capaciteKw() * heures));
+        }
+
+        List<VueTransaction> transactions = new ArrayList<>();
+        for (Transaction t : gestionnaire.historiqueTransactions()) {
+            transactions.add(new VueTransaction(t.id(), t.instant(), t.vendeur().identifiant(),
+                    t.acheteur().identifiant(), t.quantiteInjectee(), t.quantiteLivree(), t.pertes(),
+                    t.statut(), t.montantPaye(), t.montantRecu()));
+        }
+
+        Map<String, VueOrdre> ordres = new LinkedHashMap<>();
+        for (Transaction t : duPas) {
+            ajouterOrdre(ordres, t.ordreOffre());
+            ajouterOrdre(ordres, t.ordreDemande());
+        }
+
+        List<VueAlerte> alertes = new ArrayList<>();
+        for (AlerteReseau a : gestionnaire.alertes()) {
+            alertes.add(new VueAlerte(a.type(), a.zone() == null ? "-" : a.zone().id(), a.instant(), a.message()));
+        }
+
+        return new Instantane(numeroPas, instant, pas, zones, lignes, membres, transactions,
+                new ArrayList<>(ordres.values()), alertes, indicateurs, echange, pertes);
+    }
+
+    private static void ajouterOrdre(Map<String, VueOrdre> ordres, Ordre o) {
+        if (o == null) {
+            return;
+        }
+        ordres.putIfAbsent(o.id(), new VueOrdre(o.id(), o.type(),
+                o.membre() == null ? "-" : o.membre().identifiant(),
+                o.zone() == null ? "-" : o.zone().id(),
+                o.quantiteInitialeKwh(), o.quantiteRestanteKwh(), o.prixLimite()));
+    }
+}
+
+
+
+================================================================================
+FICHIER : src/main/java/fr/ensta/agora/ui/gui/PanneauIndicateurs.java
+================================================================================
+
+package fr.ensta.agora.ui.gui;
+
+import javafx.geometry.Insets;
+import javafx.scene.Node;
+import javafx.scene.chart.LineChart;
+import javafx.scene.chart.NumberAxis;
+import javafx.scene.chart.XYChart;
+import javafx.scene.control.Label;
+import javafx.scene.layout.ColumnConstraints;
+import javafx.scene.layout.GridPane;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.VBox;
+
+import java.time.Instant;
+
+/** Panneau de droite : huit cartes de chiffres clés et un graphique de l'énergie échangée à chaque pas. */
+public final class PanneauIndicateurs extends VBox {
+
+    private final Label autoconsommation = new Label();
+    private final Label economie = new Label();
+    private final Label marge = new Label();
+    private final Label pertes = new Label();
+    private final Label production = new Label();
+    private final Label consommation = new Label();
+    private final Label rachat = new Label();
+    private final Label edf = new Label();
+
+    private final XYChart.Series<Number, Number> serieEchange = new XYChart.Series<>();
+    private final XYChart.Series<Number, Number> seriePertes = new XYChart.Series<>();
+    private Instant dernierInstantTrace;
+
+    /** Crée le panneau avec des valeurs à zéro. */
+    public PanneauIndicateurs() {
+        setSpacing(8);
+        setPadding(new Insets(0, 8, 8, 8));
+
+        Label titre = new Label();
+        titre.textProperty().bind(I18n.lier("indic.titre"));
+        titre.getStyleClass().add("titre-section");
+
+        GridPane grille = new GridPane();
+        grille.setHgap(8);
+        grille.setVgap(8);
+        ColumnConstraints gauche = new ColumnConstraints();
+        gauche.setPercentWidth(50);
+        ColumnConstraints droite = new ColumnConstraints();
+        droite.setPercentWidth(50);
+        grille.getColumnConstraints().addAll(gauche, droite);
+        grille.add(carte("indic.autoconso", autoconsommation), 0, 0);
+        grille.add(carte("indic.economie", economie), 1, 0);
+        grille.add(carte("indic.marge", marge), 0, 1);
+        grille.add(carte("indic.pertes", pertes), 1, 1);
+        grille.add(carte("indic.production", production), 0, 2);
+        grille.add(carte("indic.consommation", consommation), 1, 2);
+        grille.add(carte("indic.rachat", rachat), 0, 3);
+        grille.add(carte("indic.edf", edf), 1, 3);
+
+        NumberAxis axeX = new NumberAxis();
+        axeX.setForceZeroInRange(false);
+        axeX.labelProperty().bind(I18n.lier("graph.axe_x"));
+        NumberAxis axeY = new NumberAxis();
+        axeY.labelProperty().bind(I18n.lier("graph.axe_y"));
+        serieEchange.nameProperty().bind(I18n.lier("graph.echange"));
+        seriePertes.nameProperty().bind(I18n.lier("graph.pertes"));
+        LineChart<Number, Number> graphique = new LineChart<>(axeX, axeY);
+        graphique.titleProperty().bind(I18n.lier("graph.titre"));
+        graphique.setCreateSymbols(false);
+        graphique.setAnimated(false);
+        graphique.getData().add(serieEchange);
+        graphique.getData().add(seriePertes);
+        VBox.setVgrow(graphique, Priority.ALWAYS);
+
+        getChildren().addAll(titre, grille, graphique);
+        afficher(null);
+    }
+
+    /**
+     * Met à jour les cartes et ajoute un point au graphique (une seule fois par pas, même si la langue change).
+     *
+     * @param instantane le dernier état publié, ou null pour tout mettre à zéro
+     */
+    public void afficher(Instantane instantane) {
+        Instantane.VueIndicateurs v = instantane == null
+                ? Instantane.VueIndicateurs.vide() : instantane.indicateurs();
+        autoconsommation.setText(Formats.pourcent(v.autoconsommation()));
+        economie.setText(Formats.euros(v.economie()));
+        marge.setText(Formats.euros(v.margeAgora()));
+        pertes.setText(Formats.kwh(v.pertesTotalesKwh()));
+        production.setText(Formats.kwh(v.productionKwh()));
+        consommation.setText(Formats.kwh(v.consommationKwh()));
+        rachat.setText(Formats.kwh(v.rachatAgoraKwh()));
+        edf.setText(Formats.kwh(v.fourniEdfKwh()));
+
+        if (instantane != null && !instantane.initial() && !instantane.instant().equals(dernierInstantTrace)) {
+            dernierInstantTrace = instantane.instant();
+            int x = serieEchange.getData().size() + 1;
+            serieEchange.getData().add(new XYChart.Data<>(x, instantane.energieEchangeeKwh()));
+            seriePertes.getData().add(new XYChart.Data<>(x, instantane.pertesPasKwh()));
+        }
+    }
+
+    private static Node carte(String cleTitre, Label valeur) {
+        Label titre = new Label();
+        titre.textProperty().bind(I18n.lier(cleTitre));
+        titre.getStyleClass().add("titre-carte");
+        valeur.getStyleClass().add("valeur-carte");
+        VBox carte = new VBox(titre, valeur);
+        carte.getStyleClass().add("carte");
+        return carte;
+    }
+}
+
+
+
+================================================================================
+FICHIER : src/main/java/fr/ensta/agora/ui/gui/PanneauMarche.java
+================================================================================
+
+package fr.ensta.agora.ui.gui;
+
+import javafx.beans.property.SimpleStringProperty;
+import javafx.scene.control.Tab;
+import javafx.scene.control.TabPane;
+import javafx.scene.control.TableColumn;
+import javafx.scene.control.TableRow;
+import javafx.scene.control.TableView;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.function.Function;
+
+/**
+ * Panneau du bas : quatre tableaux (transactions, ordres du pas, alertes, membres).
+ * <p>
+ * Les transactions et les alertes sont affichées de la plus récente à la plus ancienne.
+ * Le carnet d'ordres est vidé par Agora à la fin de chaque pas : l'onglet « Ordres du pas » montre donc
+ * les ordres qui ont participé aux transactions du dernier pas, avec la quantité restante après appariement.
+ */
+public final class PanneauMarche extends TabPane {
+
+    private final TableView<Instantane.VueTransaction> tableTransactions = new TableView<>();
+    private final TableView<Instantane.VueOrdre> tableOrdres = new TableView<>();
+    private final TableView<Instantane.VueAlerte> tableAlertes = new TableView<>();
+    private final TableView<Instantane.VueMembre> tableMembres = new TableView<>();
+
+    private final Tab ongletTransactions = new Tab();
+    private final Tab ongletOrdres = new Tab();
+    private final Tab ongletAlertes = new Tab();
+    private final Tab ongletMembres = new Tab();
+
+    /** Crée les quatre onglets, vides. */
+    public PanneauMarche() {
+        setTabClosingPolicy(TabClosingPolicy.UNAVAILABLE);
+
+        configurerTransactions();
+        configurerOrdres();
+        configurerAlertes();
+        configurerMembres();
+
+        ongletTransactions.setContent(tableTransactions);
+        ongletOrdres.setContent(tableOrdres);
+        ongletAlertes.setContent(tableAlertes);
+        ongletMembres.setContent(tableMembres);
+        getTabs().addAll(ongletTransactions, ongletOrdres, ongletAlertes, ongletMembres);
+        titrer(0, 0, 0, 0);
+    }
+
+    /**
+     * Remplit les tableaux avec le dernier état.
+     *
+     * @param instantane le dernier état publié
+     */
+    public void afficher(Instantane instantane) {
+        List<Instantane.VueTransaction> transactions = new ArrayList<>(instantane.transactions());
+        Collections.reverse(transactions);
+        List<Instantane.VueAlerte> alertes = new ArrayList<>(instantane.alertes());
+        Collections.reverse(alertes);
+
+        tableTransactions.getItems().setAll(transactions);
+        tableOrdres.getItems().setAll(instantane.ordres());
+        tableAlertes.getItems().setAll(alertes);
+        tableMembres.getItems().setAll(instantane.membres());
+        titrer(transactions.size(), instantane.ordres().size(), alertes.size(), instantane.membres().size());
+    }
+
+    private void titrer(int transactions, int ordres, int alertes, int membres) {
+        ongletTransactions.setText(I18n.t("marche.onglet_transactions", transactions));
+        ongletOrdres.setText(I18n.t("marche.onglet_ordres", ordres));
+        ongletAlertes.setText(I18n.t("marche.onglet_alertes", alertes));
+        ongletMembres.setText(I18n.t("marche.onglet_membres", membres));
+    }
+
+    private void configurerTransactions() {
+        tableTransactions.getColumns().add(colonne("col.id", Instantane.VueTransaction::id));
+        tableTransactions.getColumns().add(colonne("col.date", t -> Formats.instantCourt(t.instant())));
+        tableTransactions.getColumns().add(colonne("col.vendeur", Instantane.VueTransaction::vendeur));
+        tableTransactions.getColumns().add(colonne("col.acheteur", Instantane.VueTransaction::acheteur));
+        tableTransactions.getColumns().add(colonne("col.injecte", t -> Formats.kwh(t.injecteKwh())));
+        tableTransactions.getColumns().add(colonne("col.livre", t -> Formats.kwh(t.livreKwh())));
+        tableTransactions.getColumns().add(colonne("col.pertes", t -> Formats.kwh(t.pertesKwh())));
+        tableTransactions.getColumns().add(colonne("col.statut", t -> I18n.t("statut." + t.statut().name())));
+        tableTransactions.getColumns().add(colonne("col.paye", t -> Formats.euros(t.paye())));
+        tableTransactions.getColumns().add(colonne("col.recu", t -> Formats.euros(t.recu())));
+        tableTransactions.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS);
+        tableTransactions.setRowFactory(tv -> new TableRow<>() {
+            @Override
+            protected void updateItem(Instantane.VueTransaction t, boolean vide) {
+                super.updateItem(t, vide);
+                getStyleClass().removeAll("ligne-ok", "ligne-rejet");
+                if (!vide && t != null) {
+                    String statut = t.statut().name();
+                    if ("EXECUTEE".equals(statut)) {
+                        getStyleClass().add("ligne-ok");
+                    } else if ("REJETEE_RESEAU".equals(statut)) {
+                        getStyleClass().add("ligne-rejet");
+                    }
+                }
+            }
+        });
+    }
+
+    private void configurerOrdres() {
+        tableOrdres.getColumns().add(colonne("col.id", Instantane.VueOrdre::id));
+        tableOrdres.getColumns().add(colonne("col.type", o -> I18n.t("type." + o.type().name())));
+        tableOrdres.getColumns().add(colonne("col.membre", Instantane.VueOrdre::membre));
+        tableOrdres.getColumns().add(colonne("col.zone", Instantane.VueOrdre::zone));
+        tableOrdres.getColumns().add(colonne("col.quantite", o -> Formats.kwh(o.initialKwh())));
+        tableOrdres.getColumns().add(colonne("col.restant", o -> Formats.kwh(o.restantKwh())));
+        tableOrdres.getColumns().add(colonne("col.prix_limite", o -> Formats.euros(o.prixLimite())));
+        tableOrdres.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS);
+    }
+
+    private void configurerAlertes() {
+        tableAlertes.getColumns().add(colonne("col.date", a -> Formats.instantCourt(a.instant())));
+        tableAlertes.getColumns().add(colonne("col.type_alerte", a -> I18n.t("alerte." + a.type().name())));
+        tableAlertes.getColumns().add(colonne("col.zone", Instantane.VueAlerte::zone));
+        tableAlertes.getColumns().add(colonne("col.message", Instantane.VueAlerte::message));
+        tableAlertes.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS);
+        tableAlertes.setRowFactory(tv -> new TableRow<>() {
+            @Override
+            protected void updateItem(Instantane.VueAlerte a, boolean vide) {
+                super.updateItem(a, vide);
+                getStyleClass().removeAll("ligne-rejet", "ligne-attention");
+                if (!vide && a != null) {
+                    getStyleClass().add("SURCHARGE".equals(a.type().name()) ? "ligne-rejet" : "ligne-attention");
+                }
+            }
+        });
+    }
+
+    private void configurerMembres() {
+        tableMembres.getColumns().add(colonne("col.id", Instantane.VueMembre::id));
+        tableMembres.getColumns().add(colonne("col.nom", Instantane.VueMembre::nom));
+        tableMembres.getColumns().add(colonne("col.categorie", Instantane.VueMembre::categorie));
+        tableMembres.getColumns().add(colonne("col.zone", Instantane.VueMembre::zone));
+        tableMembres.getColumns().add(colonne("col.bilan", m -> Formats.kwhSigne(m.bilanKwh())));
+        tableMembres.getColumns().add(colonne("col.solde", m -> Formats.euros(m.solde())));
+        tableMembres.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS);
+    }
+
+    /** Crée une colonne dont l'en-tête suit la langue et dont la valeur est extraite de la ligne. */
+    private static <T> TableColumn<T, String> colonne(String cleEntete, Function<T, String> valeur) {
+        TableColumn<T, String> colonne = new TableColumn<>();
+        colonne.textProperty().bind(I18n.lier(cleEntete));
+        colonne.setCellValueFactory(cellule -> new SimpleStringProperty(valeur.apply(cellule.getValue())));
+        return colonne;
+    }
+}
+
+
+
+================================================================================
+FICHIER : src/main/java/fr/ensta/agora/ui/gui/PresentateurSimulation.java
+================================================================================
+
+package fr.ensta.agora.ui.gui;
+
+import fr.ensta.agora.agora.AgoraEnergie;
+import fr.ensta.agora.reseau.ReseauElectrique;
+import fr.ensta.agora.simulation.GestionnaireCommunaute;
+import fr.ensta.agora.simulation.ResultatPas;
+import javafx.application.Platform;
+import javafx.beans.property.ReadOnlyBooleanProperty;
+import javafx.beans.property.ReadOnlyBooleanWrapper;
+import javafx.beans.property.ReadOnlyObjectProperty;
+import javafx.beans.property.ReadOnlyObjectWrapper;
+
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+
+/**
+ * Fait le pont entre le domaine et l'écran : exécute la simulation dans un thread séparé
+ * (pour que la fenêtre ne se fige pas) et publie un {@link Instantane} après chaque pas.
+ * <p>
+ * Règles de fil d'exécution :
+ * <ul>
+ *   <li>les méthodes publiques de commande sont appelées depuis le thread JavaFX ;</li>
+ *   <li>{@code executerPas()} et la capture de l'instantané se font dans l'unique thread de simulation ;</li>
+ *   <li>les propriétés observables ne sont modifiées que dans le thread JavaFX ({@link Platform#runLater}).</li>
+ * </ul>
+ * Le gestionnaire n'est jamais appelé par deux threads en même temps : un seul thread exécute tous les pas.
+ */
+public final class PresentateurSimulation {
+
+    private final GestionnaireCommunaute gestionnaire;
+    private final ReseauElectrique reseau;
+    private final AgoraEnergie agora;
+
+    private final ExecutorService executeur = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "agora-simulation");
+        thread.setDaemon(true);
+        return thread;
+    });
+    /** Numéro de la boucle en cours ; le changer arrête l'ancienne boucle. */
+    private final AtomicLong generation = new AtomicLong();
+    private volatile int delaiMs = 600;
+
+    private final ReadOnlyObjectWrapper<Instantane> instantane = new ReadOnlyObjectWrapper<>();
+    private final ReadOnlyBooleanWrapper enMarche = new ReadOnlyBooleanWrapper(false);
+    private Consumer<Throwable> surErreur;
+
+    /**
+     * @param gestionnaire le chef d'orchestre de la simulation
+     * @param reseau       le réseau (pour les captures)
+     * @param agora        l'opérateur (pour la marge de maintenance)
+     */
+    public PresentateurSimulation(GestionnaireCommunaute gestionnaire, ReseauElectrique reseau, AgoraEnergie agora) {
+        this.gestionnaire = gestionnaire;
+        this.reseau = reseau;
+        this.agora = agora;
+    }
+
+    /** @return le dernier instantané publié (état initial, puis un par pas) */
+    public ReadOnlyObjectProperty<Instantane> instantaneProperty() {
+        return instantane.getReadOnlyProperty();
+    }
+
+    /** @return le dernier instantané, ou null avant l'initialisation */
+    public Instantane instantane() {
+        return instantane.get();
+    }
+
+    /** @return vrai tant que la simulation tourne en continu */
+    public ReadOnlyBooleanProperty enMarcheProperty() {
+        return enMarche.getReadOnlyProperty();
+    }
+
+    /**
+     * Enregistre ce qui doit se passer si un pas échoue (par exemple afficher une boîte d'erreur).
+     * Le callback est appelé dans le thread JavaFX.
+     *
+     * @param surErreur le traitement de l'erreur
+     */
+    public void surErreur(Consumer<Throwable> surErreur) {
+        this.surErreur = surErreur;
+    }
+
+    /** Publie l'état initial (avant le premier pas). À appeler une fois au démarrage, dans le thread JavaFX. */
+    public void initialiser() {
+        instantane.set(Instantane.initial(gestionnaire, reseau));
+    }
+
+    /**
+     * Règle la vitesse : pause entre deux pas en mode continu.
+     *
+     * @param millisecondes durée de la pause, en millisecondes
+     */
+    public void definirDelaiMs(int millisecondes) {
+        this.delaiMs = Math.max(0, millisecondes);
+    }
+
+    /** Exécute un seul pas (sans effet si la simulation tourne en continu). */
+    public void unPas() {
+        if (enMarche.get()) {
+            return;
+        }
+        executeur.submit(() -> {
+            try {
+                executerUnPas();
+            } catch (RuntimeException e) {
+                signalerErreur(e);
+            }
+        });
+    }
+
+    /** Lance la simulation en continu : un pas, une pause, un pas... jusqu'à {@link #arreter()}. */
+    public void demarrer() {
+        if (enMarche.get()) {
+            return;
+        }
+        enMarche.set(true);
+        long maGeneration = generation.incrementAndGet();
+        executeur.submit(() -> boucle(maGeneration));
+    }
+
+    /** Arrête la simulation en continu (le pas en cours se termine normalement). */
+    public void arreter() {
+        generation.incrementAndGet();
+        enMarche.set(false);
+    }
+
+    /** Arrête tout et libère le thread de simulation. À appeler à la fermeture de la fenêtre. */
+    public void fermer() {
+        generation.incrementAndGet();
+        executeur.shutdownNow();
+    }
+
+    private void boucle(long maGeneration) {
+        try {
+            while (generation.get() == maGeneration) {
+                executerUnPas();
+                Thread.sleep(delaiMs);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (RuntimeException e) {
+            Platform.runLater(this::arreter);
+            signalerErreur(e);
+        }
+    }
+
+    private void executerUnPas() {
+        ResultatPas resultat = gestionnaire.executerPas();
+        Instantane photo = Instantane.capturer(resultat, gestionnaire, reseau, agora);
+        Platform.runLater(() -> instantane.set(photo));
+    }
+
+    private void signalerErreur(Throwable erreur) {
+        Platform.runLater(() -> {
+            if (surErreur != null) {
+                surErreur.accept(erreur);
+            }
+        });
+    }
+}
+
+
+
+================================================================================
+FICHIER : src/main/java/fr/ensta/agora/ui/gui/VueReseau.java
+================================================================================
+
+package fr.ensta.agora.ui.gui;
+
+import javafx.geometry.Point2D;
+import javafx.scene.Node;
+import javafx.scene.control.Tooltip;
+import javafx.scene.layout.Pane;
+import javafx.scene.paint.Color;
+import javafx.scene.shape.Circle;
+import javafx.scene.shape.Line;
+import javafx.scene.shape.Rectangle;
+import javafx.scene.text.Font;
+import javafx.scene.text.FontWeight;
+import javafx.scene.text.Text;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Dessin du réseau : zones (pylônes), lignes électriques colorées selon leur charge, et membres autour de leur zone.
+ * <p>
+ * Les positions sont calculées ici, dans l'interface uniquement (zones réparties sur un cercle) : le domaine
+ * ({@code ZoneReseau}) n'a pas à connaître de coordonnées d'écran. Le dessin est refait à chaque nouvel instantané
+ * et à chaque redimensionnement.
+ */
+public final class VueReseau extends Pane {
+
+    private static final Color VERT = Color.web("#3B9B4A");
+    private static final Color ORANGE = Color.web("#E08A1E");
+    private static final Color ROUGE = Color.web("#D64545");
+    private static final Color GRIS = Color.web("#8A8A8A");
+    private static final Color TEXTE = Color.web("#222222");
+    private static final double LARGEUR_ZONE = 82;
+    private static final double HAUTEUR_ZONE = 46;
+    private static final double RAYON_MEMBRE = 9;
+    private static final double DISTANCE_MEMBRE = 95;
+    private static final double SEUIL_BILAN = 0.005;
+
+    private Instantane courant;
+
+    /** Crée une vue vide ; elle se dessine dès qu'un instantané lui est fourni. */
+    public VueReseau() {
+        setMinSize(320, 260);
+        Rectangle decoupe = new Rectangle();
+        decoupe.widthProperty().bind(widthProperty());
+        decoupe.heightProperty().bind(heightProperty());
+        setClip(decoupe);
+        widthProperty().addListener((o, ancien, nouveau) -> dessiner());
+        heightProperty().addListener((o, ancien, nouveau) -> dessiner());
+    }
+
+    /**
+     * Affiche l'état du réseau.
+     *
+     * @param instantane le dernier état publié
+     */
+    public void afficher(Instantane instantane) {
+        this.courant = instantane;
+        dessiner();
+    }
+
+    private void dessiner() {
+        getChildren().clear();
+        double largeur = getWidth();
+        double hauteur = getHeight();
+        if (largeur < 50 || hauteur < 50) {
+            return;
+        }
+        if (courant == null || courant.zones().isEmpty()) {
+            getChildren().add(texteCentre(I18n.t("reseau.vide"), largeur / 2, hauteur / 2, 13, false));
+            return;
+        }
+
+        List<Instantane.VueZone> zones = courant.zones();
+        int nbZones = zones.size();
+        // Ellipse qui laisse autour des zones la place des membres et de leurs libellés
+        double rayonX = Math.max(40, largeur / 2 - LARGEUR_ZONE / 2 - DISTANCE_MEMBRE - 55);
+        double rayonY = Math.max(40, hauteur / 2 - DISTANCE_MEMBRE - 40);
+        // Deux zones : côte à côte (l'écran est plus large que haut) ; sinon la première en haut
+        double depart = nbZones == 2 ? Math.PI : -Math.PI / 2;
+        Map<String, Point2D> positions = new HashMap<>();
+        Map<String, Double> angles = new HashMap<>();
+        for (int k = 0; k < nbZones; k++) {
+            double angle = depart + 2 * Math.PI * k / nbZones;
+            angles.put(zones.get(k).id(), angle);
+            positions.put(zones.get(k).id(), nbZones == 1
+                    ? new Point2D(largeur / 2, hauteur / 2)
+                    : new Point2D(largeur / 2 + rayonX * Math.cos(angle), hauteur / 2 + rayonY * Math.sin(angle)));
+        }
+
+        for (Instantane.VueLigne ligne : courant.lignes()) {
+            dessinerLigne(ligne, positions);
+        }
+        for (Instantane.VueZone zone : zones) {
+            dessinerMembres(zone, positions.get(zone.id()), angles.get(zone.id()), nbZones);
+        }
+        for (Instantane.VueZone zone : zones) {
+            dessinerZone(zone, positions.get(zone.id()));
+        }
+    }
+
+    private void dessinerLigne(Instantane.VueLigne ligne, Map<String, Point2D> positions) {
+        Point2D a = positions.get(ligne.zoneA());
+        Point2D b = positions.get(ligne.zoneB());
+        if (a == null || b == null) {
+            return;
+        }
+        Line trait = new Line(a.getX(), a.getY(), b.getX(), b.getY());
+        trait.setStroke(couleurCharge(ligne.charge()));
+        trait.setStrokeWidth(3 + 3 * Math.min(1, ligne.charge()));
+        Tooltip.install(trait, new Tooltip(I18n.t("reseau.tooltip_ligne", ligne.id(), ligne.longueurKm(),
+                Formats.kwh(ligne.fluxKwh()), Formats.kwh(ligne.capaciteKwh()), Formats.pourcent(ligne.charge()))));
+        getChildren().add(trait);
+        getChildren().add(texteCentre(Formats.kwh(ligne.fluxKwh()),
+                (a.getX() + b.getX()) / 2, (a.getY() + b.getY()) / 2 - 8, 11, false));
+    }
+
+    private void dessinerMembres(Instantane.VueZone zone, Point2D centre, double base, int nbZones) {
+        List<Instantane.VueMembre> membres = courant.membres().stream()
+                .filter(m -> m.zone().equals(zone.id())).toList();
+        int nb = membres.size();
+        double ecart = nbZones == 1 ? 2 * Math.PI / Math.max(nb, 1) : Math.min(0.9, 2 * Math.PI / Math.max(nb, 1));
+        for (int k = 0; k < nb; k++) {
+            Instantane.VueMembre membre = membres.get(k);
+            double angle = nbZones == 1 ? base + ecart * k : base + ecart * (k - (nb - 1) / 2.0);
+            double x = centre.getX() + DISTANCE_MEMBRE * Math.cos(angle);
+            double y = centre.getY() + DISTANCE_MEMBRE * Math.sin(angle);
+
+            Line lien = new Line(centre.getX(), centre.getY(), x, y);
+            lien.setStroke(GRIS);
+            Circle rond = new Circle(x, y, RAYON_MEMBRE);
+            rond.setFill(couleurBilan(membre.bilanKwh()));
+            rond.setStroke(TEXTE);
+            Tooltip.install(rond, new Tooltip(I18n.t("reseau.tooltip_membre", membre.nom(), membre.categorie(),
+                    Formats.kwhSigne(membre.bilanKwh()), Formats.euros(membre.solde()))));
+            getChildren().addAll(lien, rond, texteCentre(membre.id(), x, y + RAYON_MEMBRE + 11, 10, false));
+        }
+    }
+
+    private void dessinerZone(Instantane.VueZone zone, Point2D centre) {
+        Rectangle boite = new Rectangle(centre.getX() - LARGEUR_ZONE / 2, centre.getY() - HAUTEUR_ZONE / 2,
+                LARGEUR_ZONE, HAUTEUR_ZONE);
+        boite.setArcWidth(12);
+        boite.setArcHeight(12);
+        boite.setStrokeWidth(2);
+        if (zone.bilanKwh() > SEUIL_BILAN) {
+            boite.setFill(Color.web("#D7EEDB"));
+            boite.setStroke(VERT);
+        } else if (zone.bilanKwh() < -SEUIL_BILAN) {
+            boite.setFill(Color.web("#FBE5CF"));
+            boite.setStroke(ORANGE);
+        } else {
+            boite.setFill(Color.web("#ECECEC"));
+            boite.setStroke(GRIS);
+        }
+        Tooltip.install(boite, new Tooltip(I18n.t("reseau.tooltip_zone", zone.id(), zone.capaciteKw(),
+                Formats.kwhSigne(zone.bilanKwh()))));
+        getChildren().addAll(boite,
+                texteCentre(zone.id(), centre.getX(), centre.getY() - 4, 13, true),
+                texteCentre(Formats.kwhSigne(zone.bilanKwh()), centre.getX(), centre.getY() + 14, 11, false));
+    }
+
+    private static Color couleurCharge(double charge) {
+        if (charge < 0.6) {
+            return VERT;
+        }
+        return charge < 0.9 ? ORANGE : ROUGE;
+    }
+
+    private static Color couleurBilan(double bilan) {
+        if (bilan > SEUIL_BILAN) {
+            return Color.web("#9ED8A8");
+        }
+        return bilan < -SEUIL_BILAN ? Color.web("#F5B97F") : Color.web("#DDDDDD");
+    }
+
+    private static Node texteCentre(String contenu, double x, double y, int taille, boolean gras) {
+        Text texte = new Text(contenu);
+        texte.setFont(Font.font("System", gras ? FontWeight.BOLD : FontWeight.NORMAL, taille));
+        texte.setFill(TEXTE);
+        texte.setX(x - texte.getLayoutBounds().getWidth() / 2);
+        texte.setY(y);
+        texte.setMouseTransparent(true);
+        return texte;
+    }
+}
+
+
+
+================================================================================
+FICHIER : src/main/resources/css/agora.css
+================================================================================
+
+.barre {
+    -fx-background-color: #f4f4f4;
+    -fx-border-color: #d0d0d0;
+    -fx-border-width: 0 0 1 0;
+}
+.carte {
+    -fx-background-color: #f4f4f4;
+    -fx-background-radius: 8;
+    -fx-padding: 8 12 8 12;
+    -fx-spacing: 2;
+}
+.titre-carte {
+    -fx-text-fill: #666666;
+    -fx-font-size: 11px;
+}
+.valeur-carte {
+    -fx-font-size: 20px;
+    -fx-font-weight: bold;
+}
+.titre-section {
+    -fx-font-weight: bold;
+    -fx-padding: 6 8 2 8;
+}
+.legende {
+    -fx-text-fill: #666666;
+    -fx-font-size: 11px;
+    -fx-padding: 2 8 6 8;
+}
+.table-row-cell.ligne-ok {
+    -fx-control-inner-background: #e9f5ea;
+    -fx-control-inner-background-alt: #e9f5ea;
+}
+.table-row-cell.ligne-rejet {
+    -fx-control-inner-background: #fbe3e3;
+    -fx-control-inner-background-alt: #fbe3e3;
+}
+.table-row-cell.ligne-attention {
+    -fx-control-inner-background: #fff1d6;
+    -fx-control-inner-background-alt: #fff1d6;
+}
+
+
+
+================================================================================
+FICHIER : src/main/resources/i18n/messages_en.properties
+================================================================================
+
+app.titre=Agora-Énergie — Local energy community simulator
+barre.un_pas=One step
+barre.lancer=Run
+barre.pause=Pause
+barre.vitesse=Speed
+barre.langue=Language
+barre.pret=Ready — start: %s
+barre.horloge=Step %s — %s
+reseau.titre=Network and energy flows
+reseau.legende=Lines: green = lightly loaded, orange = near the limit, red = saturated. Zones: green = surplus, orange = deficit.
+reseau.vide=No zone in the network
+reseau.tooltip_zone=Zone %s%nTransformer: %.1f kW%nStep balance: %s
+reseau.tooltip_ligne=Line %s (%.1f km)%nStep flow: %s%nStep capacity: %s%nLoad: %s
+reseau.tooltip_membre=%s (%s)%nStep balance: %s%nBalance: %s
+indic.titre=Indicators
+indic.autoconso=Self-consumption
+indic.economie=Community savings
+indic.marge=Agora margin (maintenance)
+indic.pertes=Cumulative line losses
+indic.production=Total production
+indic.consommation=Total consumption
+indic.rachat=Surplus bought by Agora
+indic.edf=Supplied by EDF
+graph.titre=Energy exchanged per step
+graph.axe_x=Step
+graph.axe_y=kWh
+graph.echange=Energy exchanged
+graph.pertes=Losses
+marche.onglet_transactions=Transactions (%d)
+marche.onglet_ordres=Orders of the step (%d)
+marche.onglet_alertes=Alerts (%d)
+marche.onglet_membres=Members (%d)
+col.id=Id
+col.date=Date
+col.vendeur=Seller
+col.acheteur=Buyer
+col.injecte=Injected
+col.livre=Delivered
+col.pertes=Losses
+col.statut=Status
+col.paye=Paid
+col.recu=Received
+col.type=Type
+col.membre=Member
+col.zone=Zone
+col.quantite=Quantity
+col.restant=Remaining
+col.prix_limite=Limit price
+col.type_alerte=Type
+col.message=Message
+col.nom=Name
+col.categorie=Category
+col.bilan=Balance
+col.solde=Account
+statut.PROPOSEE=Proposed
+statut.ACCEPTEE=Accepted
+statut.EXECUTEE=Executed
+statut.ANNULEE=Cancelled
+statut.REJETEE_RESEAU=Rejected (grid)
+type.OFFRE=Offer
+type.DEMANDE=Bid
+alerte.SURCHARGE=Overload
+alerte.PANNE_EQUIPEMENT=Equipment failure
+alerte.CONTRAT_DEFAUT=Contract default
+erreur.titre=Error
+erreur.entete=The simulation stopped because of an error.
+
+
+
+================================================================================
+FICHIER : src/main/resources/i18n/messages_fr.properties
+================================================================================
+
+app.titre=Agora-Énergie — Simulateur de communauté énergétique locale
+barre.un_pas=Un pas
+barre.lancer=Lancer
+barre.pause=Pause
+barre.vitesse=Vitesse
+barre.langue=Langue
+barre.pret=Prêt — début : %s
+barre.horloge=Pas %s — %s
+reseau.titre=Réseau et flux d'énergie
+reseau.legende=Lignes : vert = peu chargée, orange = proche de la limite, rouge = saturée. Zones : vert = surplus, orange = déficit.
+reseau.vide=Aucune zone dans le réseau
+reseau.tooltip_zone=Zone %s%nTransformateur : %.1f kW%nBilan du pas : %s
+reseau.tooltip_ligne=Ligne %s (%.1f km)%nFlux du pas : %s%nCapacité du pas : %s%nCharge : %s
+reseau.tooltip_membre=%s (%s)%nBilan du pas : %s%nSolde : %s
+indic.titre=Indicateurs
+indic.autoconso=Autoconsommation
+indic.economie=Économies de la communauté
+indic.marge=Marge d'Agora (maintenance)
+indic.pertes=Pertes en ligne cumulées
+indic.production=Production totale
+indic.consommation=Consommation totale
+indic.rachat=Surplus racheté par Agora
+indic.edf=Fourni par EDF
+graph.titre=Énergie échangée par pas
+graph.axe_x=Pas
+graph.axe_y=kWh
+graph.echange=Énergie échangée
+graph.pertes=Pertes
+marche.onglet_transactions=Transactions (%d)
+marche.onglet_ordres=Ordres du pas (%d)
+marche.onglet_alertes=Alertes (%d)
+marche.onglet_membres=Membres (%d)
+col.id=Id
+col.date=Date
+col.vendeur=Vendeur
+col.acheteur=Acheteur
+col.injecte=Injecté
+col.livre=Livré
+col.pertes=Pertes
+col.statut=Statut
+col.paye=Payé
+col.recu=Reçu
+col.type=Type
+col.membre=Membre
+col.zone=Zone
+col.quantite=Quantité
+col.restant=Restant
+col.prix_limite=Prix limite
+col.type_alerte=Type
+col.message=Message
+col.nom=Nom
+col.categorie=Catégorie
+col.bilan=Bilan
+col.solde=Solde
+statut.PROPOSEE=Proposée
+statut.ACCEPTEE=Acceptée
+statut.EXECUTEE=Exécutée
+statut.ANNULEE=Annulée
+statut.REJETEE_RESEAU=Rejetée (réseau)
+type.OFFRE=Offre
+type.DEMANDE=Demande
+alerte.SURCHARGE=Surcharge
+alerte.PANNE_EQUIPEMENT=Panne d'équipement
+alerte.CONTRAT_DEFAUT=Contrat en défaut
+erreur.titre=Erreur
+erreur.entete=La simulation s'est arrêtée à cause d'une erreur.
+
+
+
+================================================================================
 FICHIER : src/test/java/fr/ensta/agora/agora/AgoraEnergieTest.java
 ================================================================================
+
 
 package fr.ensta.agora.agora;
 
@@ -7131,7 +9145,7 @@ class AgoraEnergieTest {
         private double flux;
 
         CheminTest(ZoneReseau depart, ZoneReseau arrivee) {
-            super(depart, arrivee, List.of());
+            super(depart, arrivee, List.of(new fr.ensta.agora.reseau.LigneElectrique("L-TEST", depart, arrivee, 1.0, 1000.0, 0.0)));
         }
 
         @Override
@@ -7476,6 +9490,9 @@ class AgoraEnergieTest {
 
 
 
+
+
+
 ================================================================================
 FICHIER : src/test/java/fr/ensta/agora/commun/MontantTest.java
 ================================================================================
@@ -7549,6 +9566,7 @@ class MontantTest {
     void affichage() {
         assertEquals("0,14 €", Montant.de(0.14).toString());
         assertEquals("-12,50 €", Montant.de(-12.5).toString());
+        assertEquals("0,00 €", Montant.de(-0.002).toString());
     }
 }
 
@@ -9495,6 +11513,7 @@ class HistoriqueTest {
 FICHIER : src/test/java/fr/ensta/agora/membre/MembreCommunauteTest.java
 ================================================================================
 
+
 package fr.ensta.agora.membre;
 
 import fr.ensta.agora.commun.Montant;
@@ -9775,7 +11794,7 @@ class MembreCommunauteTest {
 
     @Test
     @DisplayName("setContrat rattache le contrat du membre, et refuse un contrat absent ou celui d'un autre")
-    void contrat() {
+    void contratDuMembre() {
         assertNull(membre.contrat());
         assertThrows(IllegalArgumentException.class, () -> membre.setContrat(null));
         assertThrows(IllegalArgumentException.class, () -> membre.setContrat(contrat(foyer("AUTRE"))));
@@ -9795,6 +11814,9 @@ class MembreCommunauteTest {
         assertNull(membre.zone());
     }
 }
+
+
+
 
 
 ================================================================================
@@ -11629,6 +13651,588 @@ class ResultatPasTest {
                 () -> new ResultatPas(1, T0, HEURE, bilans, List.of(), null, Montant.zero()));
         assertThrows(NullPointerException.class,
                 () -> new ResultatPas(1, T0, HEURE, bilans, List.of(), List.of(), null));
+    }
+}
+
+
+
+================================================================================
+FICHIER : src/test/java/fr/ensta/agora/testutil/Doublures.java
+================================================================================
+
+package fr.ensta.agora.testutil;
+
+import fr.ensta.agora.agora.AgoraEnergie;
+import fr.ensta.agora.commun.Montant;
+import fr.ensta.agora.commun.TypeOrdre;
+import fr.ensta.agora.contrat.Contrat;
+import fr.ensta.agora.contrat.PrixFixe;
+import fr.ensta.agora.equipement.Equipement;
+import fr.ensta.agora.equipement.EquipementStockage;
+import fr.ensta.agora.equipement.Producteur;
+import fr.ensta.agora.marche.MarcheEnergie;
+import fr.ensta.agora.marche.Ordre;
+import fr.ensta.agora.marche.StrategieRepartition;
+import fr.ensta.agora.marche.Transaction;
+import fr.ensta.agora.membre.MembreCommunaute;
+import fr.ensta.agora.membre.ProsommateurResidentiel;
+import fr.ensta.agora.reseau.ConditionsEnvironnementales;
+import fr.ensta.agora.reseau.FournisseurMeteo;
+import fr.ensta.agora.reseau.LigneElectrique;
+import fr.ensta.agora.reseau.ReseauElectrique;
+import fr.ensta.agora.reseau.ReseauExterne;
+import fr.ensta.agora.reseau.ZoneReseau;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+
+/**
+ * Doublures et fabriques partagées par les tests : de petites classes au comportement connu à l'avance,
+ * pour tester une classe sans dépendre du bon fonctionnement de celles qu'elle appelle.
+ * <p>
+ * Conventions : l'instant de référence est {@link #T0}, un pas dure {@link #HEURE}, un foyer de test a
+ * 2 occupants et 10 € sur son compte. Les doublures « à journal » écrivent dans une liste partagée
+ * ce qu'on leur demande, ce qui permet de vérifier l'ORDRE des appels.
+ */
+public final class Doublures {
+
+    /** Instant de référence de tous les tests : le 1er juin 2026 à minuit UTC. */
+    public static final Instant T0 = Instant.parse("2026-06-01T00:00:00Z");
+
+    /** Durée d'un pas horaire. */
+    public static final Duration HEURE = Duration.ofHours(1);
+
+    private static final AtomicInteger COMPTEUR_ORDRES = new AtomicInteger();
+
+    private Doublures() {
+    }
+
+    // ------------------------------------------------------------------ fabriques
+
+    /** @return un foyer de 2 occupants (volume maximal 10 kWh), nommé « Foyer id », avec 10 € sur son compte */
+    public static ProsommateurResidentiel foyer(String id) {
+        return new ProsommateurResidentiel(id, "Foyer " + id, Montant.de(10), 2);
+    }
+
+    /** @return un foyer comme {@link #foyer(String)}, déjà rattaché à la zone donnée */
+    public static ProsommateurResidentiel foyer(String id, ZoneReseau zone) {
+        ProsommateurResidentiel membre = foyer(id);
+        zone.ajouterMembre(membre);
+        return membre;
+    }
+
+    /**
+     * @return un ordre à identifiant unique, daté de T0 : une offre à 0,12 €/kWh ou une demande à 0,14 €/kWh
+     *         (prix compatibles entre eux)
+     */
+    public static Ordre ordre(TypeOrdre type, MembreCommunaute membre, double kwh) {
+        Montant prix = (type == TypeOrdre.OFFRE) ? Montant.de(0.12) : Montant.de(0.14);
+        return new Ordre("ORD-" + COMPTEUR_ORDRES.incrementAndGet(), type, membre, kwh, prix, T0);
+    }
+
+    /** @return des conditions neutres datées de T0 (toujours les mêmes) */
+    public static ConditionsEnvironnementales meteo() {
+        return new ConditionsEnvironnementales(0.0, 0.0, 15.0, T0);
+    }
+
+    /** @return un contrat valide autour de T0, au tarif fixe standard (0,12 / 0,14), pour ce membre */
+    public static Contrat contrat(MembreCommunaute membre) {
+        return new Contrat("CTR-" + membre.identifiant(), membre,
+                T0.minus(Duration.ofDays(30)), T0.plus(Duration.ofDays(365)), PrixFixe.standard());
+    }
+
+    /** Vérifie un montant à un dix-millième d'euro près. */
+    public static void assertMontant(double attendu, Montant reel) {
+        assertNotNull(reel, "Le montant est absent");
+        assertEquals(attendu, reel.valeur().doubleValue(), 1e-4, "Montant attendu : " + attendu + ", reçu : " + reel);
+    }
+
+    // ------------------------------------------------------------------ réseau
+
+    /** Zone de grande capacité, sans perte locale. Si un journal est donné, y note « meteo:ID » à chaque mise à jour de la météo. */
+    public static class ZoneTest extends ZoneReseau {
+        private final List<String> journal;
+
+        public ZoneTest(String id) {
+            this(id, null);
+        }
+
+        public ZoneTest(String id, List<String> journal) {
+            super(id, 1000.0, 0.0);
+            this.journal = journal;
+        }
+
+        /** Raccourci : rattache un membre à cette zone (dans les deux sens). */
+        public void ajouter(MembreCommunaute membre) {
+            ajouterMembre(membre);
+        }
+
+        @Override
+        public void mettreAJourConditions(ConditionsEnvironnementales conditions) {
+            super.mettreAJourConditions(conditions);
+            if (journal != null) {
+                journal.add("meteo:" + id());
+            }
+        }
+    }
+
+    /** Vrai réseau (graphe de zones et de lignes) avec des raccourcis de construction, et un journal pour « reinit ». */
+    public static class ReseauTest extends ReseauElectrique {
+        private final List<String> journal;
+
+        public ReseauTest() {
+            this((List<String>) null);
+        }
+
+        public ReseauTest(List<String> journal) {
+            this.journal = journal;
+        }
+
+        /** Raccourci pour ajouterZone. */
+        public void ajouter(ZoneReseau zone) {
+            ajouterZone(zone);
+        }
+
+        /** Relie deux zones par une ligne de 1 km dont le taux de perte total vaut {@code tauxPerte}, de forte capacité. */
+        public void relier(ZoneReseau a, ZoneReseau b, double tauxPerte) {
+            ajouterLigne(new LigneElectrique("L-" + a.id() + "-" + b.id(), a, b, 1.0, 100000.0, tauxPerte));
+        }
+
+        @Override
+        public void reinitialiserPas() {
+            if (journal != null) {
+                journal.add("reinit");
+            }
+            super.reinitialiserPas();
+        }
+    }
+
+    /** Réseau externe (EDF) de test. */
+    public static class EdfTest extends ReseauExterne {
+        public EdfTest() {
+            super("EDF");
+        }
+    }
+
+    // ------------------------------------------------------------------ Agora
+
+    /**
+     * Agora aux réponses écrites à l'avance : {@link #bilans} (les bilans qu'elle « collecte »), {@link #ecartes}
+     * (les membres écartés pour contrat expiré) et {@link #transactions} (ce que « répartir » renvoie).
+     * Chaque étape note son nom dans le journal : « collecter », « ordres », « repartir ».
+     * Son solde de maintenance vaut toujours 1 €. En collectant, elle note aussi dans l'historique de chaque
+     * membre un relevé de 1 kWh produit et 0,5 kWh consommé, ce que ferait un vrai bilanNet().
+     */
+    public static class AgoraTest extends AgoraEnergie {
+        public final Map<MembreCommunaute, Double> bilans = new LinkedHashMap<>();
+        public List<MembreCommunaute> ecartes = new ArrayList<>();
+        public Function<Instant, List<Transaction>> transactions = instant -> new ArrayList<>();
+        private final List<String> journal;
+
+        public AgoraTest() {
+            this(null);
+        }
+
+        public AgoraTest(List<String> journal) {
+            super("AGORA", new ReseauElectrique(), new EdfTest(), new MarcheEnergie(new EspionStrategie()));
+            this.journal = journal;
+        }
+
+        @Override
+        public Map<MembreCommunaute, Double> collecterBilans(Instant instant, Duration pas) {
+            noter("collecter");
+            for (MembreCommunaute membre : bilans.keySet()) {
+                membre.historique().enregistrer(instant, 1.0, 0.5);
+            }
+            return new LinkedHashMap<>(bilans);
+        }
+
+        @Override
+        public List<MembreCommunaute> genererOrdres(Map<MembreCommunaute, Double> bilansCollectes, Instant instant) {
+            noter("ordres");
+            return new ArrayList<>(ecartes);
+        }
+
+        @Override
+        public List<Transaction> repartir(Instant instant) {
+            noter("repartir");
+            return transactions.apply(instant);
+        }
+
+        @Override
+        public Montant soldeMaintenance() {
+            return Montant.de(1);
+        }
+
+        private void noter(String etape) {
+            if (journal != null) {
+                journal.add(etape);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ marché, météo
+
+    /** Stratégie espion : note ce qu'on lui transmet et ne crée aucune transaction. */
+    public static class EspionStrategie implements StrategieRepartition {
+        public int appels = 0;
+        public List<Ordre> offres;
+        public List<Ordre> demandes;
+        public ReseauElectrique reseau;
+
+        @Override
+        public List<Transaction> repartir(List<Ordre> offresRecues, List<Ordre> demandesRecues, ReseauElectrique reseauRecu) {
+            appels++;
+            offres = new ArrayList<>(offresRecues);
+            demandes = new ArrayList<>(demandesRecues);
+            reseau = reseauRecu;
+            return new ArrayList<>();
+        }
+
+        @Override
+        public String nom() {
+            return "Espion";
+        }
+    }
+
+    /** Météo neutre : mêmes valeurs partout, à l'instant demandé. */
+    public static class MeteoTest implements FournisseurMeteo {
+        @Override
+        public ConditionsEnvironnementales conditionsPour(ZoneReseau zone, Instant instant) {
+            return new ConditionsEnvironnementales(0.0, 0.0, 15.0, instant);
+        }
+    }
+
+    /** Météo qui échoue toujours, pour tester la gestion d'une panne. */
+    public static class MeteoEnPanne implements FournisseurMeteo {
+        @Override
+        public ConditionsEnvironnementales conditionsPour(ZoneReseau zone, Instant instant) {
+            throw new IllegalStateException("Source météo en panne");
+        }
+    }
+
+    // ------------------------------------------------------------------ équipements
+
+    /**
+     * Équipement dont le bilan par pas est fixe, quelle que soit la durée : positif = production,
+     * négatif = consommation. Ne produit pas d'« énergie » au sens de l'interface Producteur.
+     */
+    public static class EquipementFixe extends Equipement {
+        private final double bilanKwh;
+
+        public EquipementFixe(String id, double bilanKwh) {
+            super(id, Math.max(Math.abs(bilanKwh), 1.0));
+            this.bilanKwh = bilanKwh;
+        }
+
+        @Override
+        public double bilan(ConditionsEnvironnementales conditions, Duration duree) {
+            return bilanKwh;
+        }
+    }
+
+    /** Équipement fixe qui est aussi un Producteur (il permet de proposer des offres de vente). */
+    public static class ProducteurFixe extends EquipementFixe implements Producteur {
+        private final double kwh;
+
+        public ProducteurFixe(String id, double kwh) {
+            super(id, kwh);
+            this.kwh = kwh;
+        }
+
+        @Override
+        public double produireEnergie(ConditionsEnvironnementales conditions, Duration duree) {
+            return kwh;
+        }
+
+        @Override
+        public double capaciteProduction(ConditionsEnvironnementales conditions) {
+            return kwh;
+        }
+    }
+
+    /**
+     * Stockage dont l'arbitrage est connu : face à un surplus, il absorbe {@code absorbeKwh} (au plus le surplus),
+     * sinon il ne change rien. Compte ses appels.
+     */
+    public static class BatterieTest extends EquipementStockage {
+        public int appels = 0;
+        private final double absorbeKwh;
+
+        public BatterieTest(String id, double absorbeKwh) {
+            super(id, 10.0, 100.0, 50.0, 1.0);
+            this.absorbeKwh = absorbeKwh;
+        }
+
+        @Override
+        public double arbitrer(double bilanAutresKwh, ConditionsEnvironnementales conditions, Duration duree) {
+            appels++;
+            if (bilanAutresKwh > 0) {
+                return bilanAutresKwh - Math.min(absorbeKwh, bilanAutresKwh);
+            }
+            return bilanAutresKwh;
+        }
+    }
+}
+
+
+
+================================================================================
+FICHIER : src/test/java/fr/ensta/agora/ui/cli/ConsoleAppTest.java
+================================================================================
+
+package fr.ensta.agora.ui.cli;
+
+import fr.ensta.agora.agora.AgoraEnergie;
+import fr.ensta.agora.commun.Montant;
+import fr.ensta.agora.commun.TypeOrdre;
+import fr.ensta.agora.contrat.Contrat;
+import fr.ensta.agora.contrat.PrixFixe;
+import fr.ensta.agora.equipement.ConsommateurPassif;
+import fr.ensta.agora.equipement.Equipement;
+import fr.ensta.agora.marche.MarcheEnergie;
+import fr.ensta.agora.marche.ProximiteMinPertes;
+import fr.ensta.agora.membre.MembreCommunaute;
+import fr.ensta.agora.membre.ProsommateurResidentiel;
+import fr.ensta.agora.reseau.LigneElectrique;
+import fr.ensta.agora.reseau.MeteoSimulee;
+import fr.ensta.agora.reseau.ReseauElectrique;
+import fr.ensta.agora.reseau.ReseauExterne;
+import fr.ensta.agora.reseau.ZoneReseau;
+import fr.ensta.agora.simulation.GestionnaireCommunaute;
+import fr.ensta.agora.simulation.Horloge;
+import fr.ensta.agora.simulation.IndicateursPerformance;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Scanner;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Tests de la console avec un clavier et un écran simulés. La communauté contient un seul membre,
+ * M1, qui consomme 1 kWh par heure dans la zone ZA ; la zone ZB est vide.
+ */
+class ConsoleAppTest {
+
+    private static final Instant T0 = Instant.parse("2027-01-01T00:00:00Z");
+
+    private ReseauElectrique reseau;
+    private AgoraEnergie agora;
+    private GestionnaireCommunaute gestionnaire;
+    private MembreCommunaute m1;
+
+    @BeforeEach
+    void preparer() {
+        reseau = new ReseauElectrique();
+        ZoneReseau za = new ZoneReseau("ZA", 50, 0);
+        ZoneReseau zb = new ZoneReseau("ZB", 50, 0);
+        reseau.ajouterZone(za);
+        reseau.ajouterZone(zb);
+        reseau.ajouterLigne(new LigneElectrique("L1", za, zb, 5, 30, 0.004));
+        agora = new AgoraEnergie("AGORA", reseau, new ReseauExterne("EDF"),
+                new MarcheEnergie(new ProximiteMinPertes()));
+        gestionnaire = new GestionnaireCommunaute(agora, reseau, new MeteoSimulee(1L, 900, 5, 18),
+                Horloge.horaire(T0), new IndicateursPerformance(Montant.de(0.12), Montant.de(0.14)));
+
+        m1 = new ProsommateurResidentiel("M1", "Dupont", Montant.de(50), 2);
+        m1.ajouterEquipement(new ConsommateurPassif("FRIGO", 1, 1));
+        za.ajouterMembre(m1);
+        Contrat contrat = new Contrat("CTR-M1", m1, T0, T0.plus(Duration.ofDays(30)), PrixFixe.standard());
+        m1.setContrat(contrat);
+        agora.enregistrerContrat(contrat);
+    }
+
+    /** Joue une session : chaque argument est une ligne tapée au clavier. Renvoie tout l'affichage. */
+    private String jouer(String... saisies) {
+        ByteArrayOutputStream ecran = new ByteArrayOutputStream();
+        PrintStream sortie = new PrintStream(ecran, true, StandardCharsets.UTF_8);
+        new ConsoleApp(gestionnaire, reseau, agora, new Scanner(String.join("\n", saisies)), sortie).demarrer();
+        return ecran.toString(StandardCharsets.UTF_8);
+    }
+
+    private static void contient(String ecran, String attendu) {
+        assertTrue(ecran.contains(attendu), "Absent : « " + attendu + " » dans :\n" + ecran);
+    }
+
+    @Test
+    @DisplayName("le constructeur refuse un paramètre absent")
+    void constructeur() {
+        Scanner clavier = new Scanner("");
+        assertThrows(IllegalArgumentException.class,
+                () -> new ConsoleApp(null, reseau, agora, clavier, System.out));
+        assertThrows(IllegalArgumentException.class,
+                () -> new ConsoleApp(gestionnaire, reseau, agora, clavier, null));
+    }
+
+    @Test
+    @DisplayName("0 quitte ; la fin des saisies quitte aussi, sans erreur")
+    void quitter() {
+        contient(jouer("0"), "Au revoir.");
+        contient(jouer("4"), "Au revoir."); // saisies terminées au milieu d'une action
+    }
+
+    @Test
+    @DisplayName("lettres, ligne vide et nombre hors menu sont refusés, puis le menu continue")
+    void saisiesInvalides() {
+        String ecran = jouer("abc", "", "12", "-1", "1", "0");
+        contient(ecran, "entre 0 et 11");
+        contient(ecran, "Saisie vide.");
+        assertEquals(1, gestionnaire.horloge().numeroPas());
+    }
+
+    @Test
+    @DisplayName("choix 1 : un pas exécuté et résumé")
+    void unPas() {
+        String ecran = jouer("1", "0");
+        contient(ecran, "Pas 1 (01/01/2027 00:00 UTC) : bilan -1,00 kWh, échangé 1,00 kWh");
+        contient(ecran, "1 exécutée(s), 0 rejetée(s), 0 annulée(s) ; alertes : 0");
+    }
+
+    @Test
+    @DisplayName("choix 2 : n pas, puis les indicateurs de fin")
+    void plusieursPas() {
+        String ecran = jouer("2", "0", "3", "0"); // 0 pas est refusé, 3 est accepté
+        assertEquals(3, gestionnaire.horloge().numeroPas());
+        contient(ecran, "Simulation terminée");
+        contient(ecran, "Énergie fournie par EDF     : 3,00 kWh");
+    }
+
+    @Test
+    @DisplayName("choix 3 : zones, lignes et météo, avant et après un pas")
+    void zones() {
+        String ecran = jouer("3", "1", "3", "0");
+        contient(ecran, "ZA : 1 membre(s), transformateur 50,0 kW");
+        contient(ecran, "inconnue avant le premier pas");
+        contient(ecran, "soleil");
+        contient(ecran, "L1 : ZA <-> ZB");
+    }
+
+    @Test
+    @DisplayName("choix 4 : solde, équipements et relevés du membre")
+    void membre() {
+        String ecran = jouer("4", "1", "1", "4", "1", "0");
+        contient(ecran, "aucun pas exécuté");
+        contient(ecran, "FRIGO (ConsommateurPassif, 1,00 kW)");
+        contient(ecran, "solde : 49,86 €");
+        contient(ecran, "consommation 1,00 kWh");
+    }
+
+    @Test
+    @DisplayName("choix 5 : seulement les 10 dernières transactions")
+    void transactions() {
+        contient(jouer("5", "0"), "Aucune transaction");
+        String ecran = jouer("2", "12", "5", "0");
+        assertEquals(10, ecran.lines().filter(ligne -> ligne.contains("EDF -> M1")).count());
+        assertFalse(ecran.contains("01/01/2027 01:00 TX-"));
+        contient(ecran, "01/01/2027 11:00 TX-");
+    }
+
+    @Test
+    @DisplayName("choix 6 : une alerte apparaît quand le contrat a expiré")
+    void alertes() {
+        contient(jouer("6", "0"), "Aucune alerte.");
+        agora.enregistrerContrat(new Contrat("CTR-COURT", m1, T0.minusSeconds(60), T0, PrixFixe.standard()));
+        String ecran = jouer("1", "6", "0");
+        assertEquals(2, ecran.lines().filter(ligne -> ligne.contains("CONTRAT_DEFAUT")).count());
+    }
+
+    @Test
+    @DisplayName("choix 7 : indicateurs")
+    void indicateurs() {
+        String ecran = jouer("7", "0");
+        contient(ecran, "Autoconsommation collective : 0,0 %");
+        contient(ecran, "Compte de maintenance Agora : 0,00 €");
+    }
+
+    @Test
+    @DisplayName("choix 8 : offre acceptée (virgule ou point), ou refusée avec la raison")
+    void offres() {
+        contient(jouer("8", "1", "2", "1,5", "0.14", "0"), "Offre enregistrée");
+        assertEquals(1, m1.offresEnAttente().size());
+        assertEquals(TypeOrdre.DEMANDE, m1.offresEnAttente().get(0).type());
+        assertEquals(1.5, m1.offresEnAttente().get(0).quantiteKwh());
+        contient(jouer("8", "1", "1", "1", "0,12", "0"), "Offre refusée : "); // M1 ne produit rien
+        String ecran = jouer("8", "1", "2", "NaN", "beaucoup", "-1", "0,14", "0");
+        contient(ecran, "entrez un nombre");
+        contient(ecran, "Offre refusée : ");
+    }
+
+    @Test
+    @DisplayName("choix 9 : membre conseillé, ou personne avant le premier pas")
+    void suggestion() {
+        contient(jouer("9", "1", "3", "0"), "Personne ne convient");
+        contient(jouer("1", "9", "2", "3", "0"), "Membre conseillé : M1");
+    }
+
+    @Test
+    @DisplayName("choix 10 : membre créé dans la zone, sous contrat, puis pris en compte au pas suivant")
+    void creerMembre() {
+        contient(jouer("10", "2", "1", "Foyer Leroy", "25", "3", "10", "2", "2", "Boulangerie", "100",
+                "-50", "80", "commerce", "1", "0"), "Membre créé : MEMBRE-02 - Boulangerie (Professionnel)");
+        List<MembreCommunaute> membres = reseau.zone("ZB").orElseThrow().membres();
+        assertEquals(List.of("MEMBRE-01", "MEMBRE-02"),
+                membres.stream().map(MembreCommunaute::identifiant).toList());
+        assertEquals(Montant.de(25), membres.get(0).solde());
+        assertTrue(agora.contratDe(membres.get(0)).estValide(T0));
+        assertEquals(1, membres.get(0).historique().taille());
+        assertTrue(gestionnaire.alertes().isEmpty());
+    }
+
+    @Test
+    @DisplayName("choix 10 : un solde initial négatif est refusé par le domaine, sans créer le membre")
+    void creerMembreInvalide() {
+        contient(jouer("10", "2", "1", "Foyer", "-5", "3", "0"), "Action impossible : ");
+        assertTrue(reseau.zone("ZB").orElseThrow().membres().isEmpty());
+    }
+
+    @Test
+    @DisplayName("choix 11 : les cinq types d'équipement, avec des identifiants libres")
+    void ajouterEquipements() {
+        jouer("11", "1", "1", "3", "20", "0,2",
+                "11", "1", "1", "3", "20", "0,2",
+                "11", "1", "2", "10", "3", "12", "25",
+                "11", "1", "3", "3", "10", "2", "0,95", "5000",
+                "11", "1", "4", "2", "2", "200", "55",
+                "11", "1", "5", "0,15", "0,3",
+                "0");
+        List<String> ids = m1.equipements().stream().map(Equipement::id).toList();
+        assertEquals(List.of("FRIGO", "PV-01", "PV-02", "EOL-01", "CE-01", "CONSO-01", "BAT-01"), ids);
+    }
+
+    @Test
+    @DisplayName("choix 11 : un paramètre impossible est refusé et rien n'est ajouté")
+    void ajouterEquipementInvalide() {
+        contient(jouer("11", "1", "1", "3", "20", "20", "0"), "Action impossible : ");
+        assertEquals(1, m1.equipements().size());
+    }
+
+    @Test
+    @DisplayName("sans membre ni zone, les choix qui en ont besoin affichent un message")
+    void communauteVide() {
+        reseau.zone("ZA").orElseThrow().retirerMembre(m1);
+        contient(jouer("4", "0"), "aucun membre");
+        reseau = new ReseauElectrique();
+        contient(jouer("9", "0"), "aucune zone");
     }
 }
 

@@ -67,5 +67,6 @@ class MontantTest {
     void affichage() {
         assertEquals("0,14 €", Montant.de(0.14).toString());
         assertEquals("-12,50 €", Montant.de(-12.5).toString());
+        assertEquals("0,00 €", Montant.de(-0.002).toString());
     }
 }
