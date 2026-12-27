@@ -143,6 +143,7 @@ public final class Montant implements Comparable<Montant> {
     /** Affichage en euros avec 2 décimales (ex. "0,14 €"). */
     @Override
     public String toString() {
-        return String.format(Locale.FRANCE, "%.2f €", valeur);
+        // Arrondir avant d'afficher évite « -0,00 € » pour un montant négatif inférieur au centime
+        return String.format(Locale.FRANCE, "%.2f €", valeur.setScale(2, RoundingMode.HALF_UP));
     }
 }
