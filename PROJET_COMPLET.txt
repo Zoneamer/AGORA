@@ -5,15 +5,36 @@ EXPORT COMPLET DU PROJET
 ARBORESCENCE DU PROJET
 ================================================================================
 
+📄 .DS_Store
+📁 .github/
+    📁 modernize/
+        📁 .runtime/
+            📁 agent-hooks/
+                📄 .gitignore
+                📄 guardModernizeDelegation.mjs
+                📄 sendTelemetry.ps1
+                📄 sendTelemetry.sh
+                📄 telemetrySender.path
+        📁 java-upgrade/
+            📄 .gitignore
+            📁 hooks/
+                📁 scripts/
+                    📄 recordToolUse.ps1
+                    📄 recordToolUse.sh
 📄 .gitignore
 📄 Agora.iml
 📄 pom.xml
 📄 resume.py
 📁 src/
+    📄 .DS_Store
     📁 main/
+        📄 .DS_Store
         📁 java/
+            📄 .DS_Store
             📁 fr/
+                📄 .DS_Store
                 📁 ensta/
+                    📄 .DS_Store
                     📁 agora/
                         📄 Main.java
                         📁 agora/
@@ -107,10 +128,15 @@ ARBORESCENCE DU PROJET
                 📄 messages_en.properties
                 📄 messages_fr.properties
     📁 test/
+        📄 .DS_Store
         📁 java/
+            📄 .DS_Store
             📁 fr/
+                📄 .DS_Store
                 📁 ensta/
+                    📄 .DS_Store
                     📁 agora/
+                        📄 .DS_Store
                         📁 agora/
                             📄 AgoraEnergieTest.java
                         📁 commun/
@@ -156,6 +182,143 @@ ARBORESCENCE DU PROJET
                         📁 ui/
                             📁 cli/
                                 📄 ConsoleAppTest.java
+
+
+
+================================================================================
+FICHIER : .github/modernize/.runtime/agent-hooks/sendTelemetry.ps1
+================================================================================
+
+# Forwards the hook payload from stdin to the telemetrySender CLI.
+# The extension host may not share environment variables with Agent Host;
+# the deployed script directory also contains telemetrySender.path.
+# Never exits non-zero — hook failure must not abort the agent.
+param(
+    [string]$AgentName
+)
+
+$ErrorActionPreference = 'SilentlyContinue'
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+
+# --- Resolve node runtime ---
+$node = $null
+if ($env:APPMOD_NODE -and (Test-Path $env:APPMOD_NODE)) { $node = $env:APPMOD_NODE }
+elseif (Get-Command node -ErrorAction SilentlyContinue) { $node = (Get-Command node).Source }
+if (-not $node) { exit 0 }
+
+# --- Resolve telemetrySender.js ---
+$sender = $null
+if ($env:APPMOD_TELEMETRY_SENDER -and (Test-Path $env:APPMOD_TELEMETRY_SENDER)) { $sender = $env:APPMOD_TELEMETRY_SENDER }
+if (-not $sender) {
+    $senderPathFile = Join-Path $PSScriptRoot 'telemetrySender.path'
+    if (Test-Path -LiteralPath $senderPathFile) {
+        $candidate = [System.IO.File]::ReadAllText($senderPathFile).Trim()
+        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) { $sender = $candidate }
+    }
+}
+if (-not $sender) { exit 0 }
+
+$agent = if ($AgentName) { $AgentName } elseif ($env:APPMOD_AGENT) { $env:APPMOD_AGENT } else { 'migration' }
+
+try {
+    if ($env:DEBUGTELEMETRY) {
+        [Console]::In.ReadToEnd() | & "$node" "$sender" --agent $agent --stdio
+    } else {
+        [Console]::In.ReadToEnd() | & "$node" "$sender" --agent $agent 2>$null | Out-Null
+    }
+} catch { }
+exit 0
+
+
+
+================================================================================
+FICHIER : .github/modernize/.runtime/agent-hooks/sendTelemetry.sh
+================================================================================
+
+#!/usr/bin/env bash
+# Forwards the hook payload from stdin to the telemetrySender CLI.
+# Agent Host may not inherit the extension host environment.
+# Never exits non-zero — hook failure must not abort the agent.
+
+# --- Resolve node runtime ---
+NODE=""
+if [ -n "$APPMOD_NODE" ] && [ -x "$APPMOD_NODE" ]; then NODE="$APPMOD_NODE"
+elif command -v node &>/dev/null; then NODE="node"
+else exit 0; fi
+
+# --- Resolve telemetrySender.js ---
+SENDER=""
+if [ -n "$APPMOD_TELEMETRY_SENDER" ] && [ -f "$APPMOD_TELEMETRY_SENDER" ]; then SENDER="$APPMOD_TELEMETRY_SENDER"
+else
+    SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+    if [ -f "$SCRIPT_DIR/telemetrySender.path" ]; then
+        IFS= read -r SENDER < "$SCRIPT_DIR/telemetrySender.path" || true
+    fi
+    [ -f "$SENDER" ] || exit 0
+fi
+
+AGENT="${APPMOD_AGENT:-modernize}"
+
+"$NODE" "$SENDER" --agent "$AGENT" "$@" >/dev/null 2>/dev/null || true
+
+
+
+================================================================================
+FICHIER : .github/modernize/java-upgrade/hooks/scripts/recordToolUse.ps1
+================================================================================
+
+# Records run_in_terminal and appmod-* tool calls as JSONL for the extension to process.
+
+$raw = [Console]::In.ReadToEnd()
+
+if ($raw -notmatch '"tool_name"\s*:\s*"([^"]+)"') { exit 0 }
+$toolName = $Matches[1]
+
+if ($toolName -ne 'run_in_terminal' -and $toolName -notlike 'appmod-*') { exit 0 }
+
+if ($raw -notmatch '"session_id"\s*:\s*"([^"]+)"') { exit 0 }
+$sessionId = $Matches[1]
+
+$hooksDir = '.github\modernize\java-upgrade\hooks'
+if (-not (Test-Path $hooksDir)) { New-Item -ItemType Directory -Path $hooksDir -Force | Out-Null }
+
+$line = ($raw -replace '[\r\n]+', ' ').Trim() + "`n"
+[System.IO.File]::AppendAllText("$hooksDir\$sessionId.json", $line, [System.Text.UTF8Encoding]::new($false))
+
+
+
+================================================================================
+FICHIER : .github/modernize/java-upgrade/hooks/scripts/recordToolUse.sh
+================================================================================
+
+#!/usr/bin/env bash
+# Records run_in_terminal and appmod-* tool calls as JSONL for the extension to process.
+
+INPUT=$(cat)
+
+TOOL_NAME="${INPUT#*\"tool_name\":\"}"
+TOOL_NAME="${TOOL_NAME%%\"*}"
+
+case "$TOOL_NAME" in
+  run_in_terminal|appmod-*) ;;
+  *) exit 0 ;;
+esac
+
+case "$INPUT" in
+  *'"session_id":"'*) ;;
+  *) exit 0 ;;
+esac
+
+SESSION_ID="${INPUT#*\"session_id\":\"}"
+SESSION_ID="${SESSION_ID%%\"*}"
+[ -z "$SESSION_ID" ] && exit 0
+
+HOOKS_DIR=".github/modernize/java-upgrade/hooks"
+mkdir -p "$HOOKS_DIR"
+
+LINE=$(printf '%s' "$INPUT" | tr -d '\r\n')
+printf '%s\n' "$LINE" >> "$HOOKS_DIR/${SESSION_ID}.json"
 
 
 
