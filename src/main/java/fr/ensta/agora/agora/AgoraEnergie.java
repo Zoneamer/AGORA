@@ -150,20 +150,12 @@ public class AgoraEnergie implements Contrepartie {
         for (Map.Entry<MembreCommunaute, Double> entree : bilans.entrySet()) {
             MembreCommunaute membre = entree.getKey();
             Contrat contrat = contrats.get(membre.identifiant());
-            System.out.println(
-                    membre.identifiant()
-                            + " | Bilan : " + entree.getValue()
-                            + " | Contrat : " + contrat
-                            + " | Instant : " + instant
-            );
 
             if (contrat == null || !contrat.estValide(instant)) {
                 ecartes.add(membre);
                 continue;
             }
-            System.out.println(
-                    "Membre actif : " + membre.identifiant()
-            );
+
             actifs.add(membre);
             double bilan = entree.getValue();
             offreTotale += Math.max(0.0, bilan);
