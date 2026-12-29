@@ -6,7 +6,6 @@ import fr.ensta.agora.commun.TypeOrdre;
 import fr.ensta.agora.marche.Ordre;
 import fr.ensta.agora.marche.StatutTransaction;
 import fr.ensta.agora.marche.Transaction;
-import fr.ensta.agora.membre.Historique;
 import fr.ensta.agora.membre.MembreCommunaute;
 import fr.ensta.agora.reseau.LigneElectrique;
 import fr.ensta.agora.reseau.ReseauElectrique;
@@ -127,7 +126,8 @@ public record Instantane(int numeroPas, Instant instant, Duration pas,
                 ind.productionTotaleKwh(), ind.consommationTotaleKwh(), ind.pertesTotalesKwh(),
                 ind.energieRacheteeParAgoraKwh(), ind.energieFournieParEdfKwh());
         return construire(resultat.numeroPas(), resultat.instant(), resultat.pas(), duPas,
-                indicateurs, resultat.energieEchangeeKwh(), resultat.pertesKwh(), gestionnaire, reseau);
+                indicateurs, resultat.energieEchangeeKwh(), resultat.pertesKwh(),
+                resultat.bilans(), gestionnaire, reseau);
     }
 
     /**
@@ -140,20 +140,30 @@ public record Instantane(int numeroPas, Instant instant, Duration pas,
     public static Instantane initial(GestionnaireCommunaute gestionnaire, ReseauElectrique reseau) {
         Horloge horloge = gestionnaire.horloge();
         return construire(-1, horloge.instantCourant(), horloge.pas(), List.of(),
-                VueIndicateurs.vide(), 0, 0, gestionnaire, reseau);
+                VueIndicateurs.vide(), 0, 0, Map.of(), gestionnaire, reseau);
     }
 
     private static Instantane construire(int numeroPas, Instant instant, Duration pas, List<Transaction> duPas,
                                          VueIndicateurs indicateurs, double echange, double pertes,
+                                         Map<MembreCommunaute, Double> bilans,
                                          GestionnaireCommunaute gestionnaire, ReseauElectrique reseau) {
         List<VueZone> zones = new ArrayList<>();
         List<VueMembre> membres = new ArrayList<>();
         for (ZoneReseau zone : reseau.zones()) {
             double bilanZone = 0;
             for (MembreCommunaute m : zone.membres()) {
-                double bilan = m.historique().dernier().map(Historique.Releve::bilan).orElse(0.0);
+                double bilan = bilans.getOrDefault(m, 0.0);
+
                 bilanZone += bilan;
-                membres.add(new VueMembre(m.identifiant(), m.nom(), m.categorie(), zone.id(), bilan, m.solde()));
+
+                membres.add(new VueMembre(
+                        m.identifiant(),
+                        m.nom(),
+                        m.categorie(),
+                        zone.id(),
+                        bilan,
+                        m.solde()
+                ));
             }
             zones.add(new VueZone(zone.id(), zone.capaciteTransformateurKw(), bilanZone));
         }

@@ -150,10 +150,20 @@ public class AgoraEnergie implements Contrepartie {
         for (Map.Entry<MembreCommunaute, Double> entree : bilans.entrySet()) {
             MembreCommunaute membre = entree.getKey();
             Contrat contrat = contrats.get(membre.identifiant());
+            System.out.println(
+                    membre.identifiant()
+                            + " | Bilan : " + entree.getValue()
+                            + " | Contrat : " + contrat
+                            + " | Instant : " + instant
+            );
+
             if (contrat == null || !contrat.estValide(instant)) {
                 ecartes.add(membre);
                 continue;
             }
+            System.out.println(
+                    "Membre actif : " + membre.identifiant()
+            );
             actifs.add(membre);
             double bilan = entree.getValue();
             offreTotale += Math.max(0.0, bilan);
@@ -191,9 +201,9 @@ public class AgoraEnergie implements Contrepartie {
         // Niveau 2 : échanges entre zones, sur ce qui reste
         executerToutes(marche.apparierInterZones(reseau), transactions);
         // Niveau 3 : Agora rachète les surplus, EDF couvre les déficits
-        for (Ordre offre : marche.offresRestantes()) {
-            executerToutes(List.of(absorberSurplus(offre, instant)), transactions);
-        }
+        //for (Ordre offre : marche.offresRestantes()) {
+        //    executerToutes(List.of(absorberSurplus(offre, instant)), transactions);
+        //}
         for (Ordre demande : marche.demandesRestantes()) {
             executerToutes(List.of(comblerDeficit(demande, instant)), transactions);
         }
@@ -475,6 +485,7 @@ public class AgoraEnergie implements Contrepartie {
      * @param transaction la transaction concernée
      * @return les deux montants
      */
+
     private Reglement calculerReglement(Transaction transaction) {
         Contrat contratAcheteur = contrats.get(transaction.acheteur().identifiant());
         Contrat contratVendeur = contrats.get(transaction.vendeur().identifiant());
@@ -489,6 +500,7 @@ public class AgoraEnergie implements Contrepartie {
             throw new IllegalStateException("Contrat expiré pour " + transaction.id(), e);
         }
     }
+
 
     /**
      * @param contrepartie une partie de transaction

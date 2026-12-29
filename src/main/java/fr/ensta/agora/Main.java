@@ -69,7 +69,7 @@ public class Main {
 
         // 5. Les indicateurs (scénario de référence : tarifs 0,12 € / 0,14 €)
         IndicateursPerformance indicateurs =
-                new IndicateursPerformance(Montant.de(0.12), Montant.de(0.14));
+                new IndicateursPerformance(Montant.de(0.12), Montant.de(0.18));
 
         // 6. Le chef d'orchestre
         GestionnaireCommunaute gestionnaire =
@@ -127,8 +127,7 @@ public class Main {
         souscrireContrat(agora, martin, debut);
 
         // Zone B : une boulangerie avec éolienne, et un foyer avec solaire
-        MembreCommunaute boulangerie = new ProsommateurProfessionnel(
-                "MEMBRE-03", "Boulangerie Le Fournil", Montant.de(500.0), Montant.de(-200.0), 100.0, "commerce");
+        MembreCommunaute boulangerie = new ProsommateurProfessionnel("MEMBRE-03", "Boulangerie Le Fournil", Montant.de(500.0), Montant.de(-200.0), 100.0, "commerce");
         boulangerie.ajouterEquipement(new Eolienne("EOL-01", 10.0, 3.0, 12.0, 25.0));
         boulangerie.ajouterEquipement(new ConsommateurPassif("FRIGO-PRO", 5.0, 0.6));
         zoneB.ajouterMembre(boulangerie);
