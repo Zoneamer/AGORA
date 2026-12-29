@@ -3,7 +3,7 @@ out/
 !**/src/main/**/out/
 !**/src/test/**/out/
 .kotlin
-
+target/
 ### Eclipse ###
 .apt_generated
 .classpath
@@ -23,8 +23,10 @@ bin/
 /nbdist/
 /.nb-gradle/
 
+
 ### VS Code ###
 .vscode/
+/target
 
 ### Mac OS ###
 .DS_Store

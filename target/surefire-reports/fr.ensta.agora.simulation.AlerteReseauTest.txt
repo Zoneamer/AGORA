@@ -1,4 +1,0 @@
--------------------------------------------------------------------------------
-Test set: fr.ensta.agora.simulation.AlerteReseauTest
--------------------------------------------------------------------------------
-Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.008 s -- in fr.ensta.agora.simulation.AlerteReseauTest
