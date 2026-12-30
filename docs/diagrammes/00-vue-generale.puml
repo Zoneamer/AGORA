@@ -1,0 +1,114 @@
+@startuml
+title AGORA-ÉNERGIE — vue générale des classes
+left to right direction
+skinparam classAttributeIconSize 0
+skinparam packageStyle rectangle
+skinparam linetype ortho
+
+package "fr.ensta.agora" {
+  class Main <<point d'entrée>>
+}
+package "agora" {
+  class AgoraEnergie <<opérateur>>
+}
+package "commun" {
+  interface Contrepartie
+  interface Negociable
+  class Offre
+  class Montant
+}
+package "membre" {
+  abstract class MembreCommunaute
+  class ProsommateurResidentiel
+  class ProsommateurProfessionnel
+  class Compte
+  class Historique
+}
+package "equipement" {
+  abstract class Equipement
+}
+package "contrat" {
+  class Contrat
+  interface StrategieTarification
+}
+package "marche" {
+  class MarcheEnergie
+  class Ordre
+  class Transaction
+  interface StrategieRepartition
+}
+package "reseau" {
+  class ReseauElectrique
+  class ZoneReseau
+  class LigneElectrique
+  class Chemin
+  class ReseauExterne
+  interface FournisseurMeteo
+}
+package "simulation" {
+  class GestionnaireCommunaute
+  class Horloge
+  class ResultatPas <<record>>
+  interface EcouteurSimulation
+}
+package "ui" {
+  class ConsoleApp
+  class FenetrePrincipaleFX
+  class PresentateurSimulation
+  class Instantane <<record>>
+}
+
+MembreCommunaute <|-- ProsommateurResidentiel
+MembreCommunaute <|-- ProsommateurProfessionnel
+MembreCommunaute ..|> Contrepartie
+MembreCommunaute ..|> Negociable
+AgoraEnergie ..|> Contrepartie
+ReseauExterne ..|> Contrepartie
+MembreCommunaute o-- Equipement : possède
+MembreCommunaute *-- Compte
+MembreCommunaute *-- Historique
+MembreCommunaute "1" -- "0..1" Contrat
+ZoneReseau "1" -- "0..*" MembreCommunaute
+Contrat --> StrategieTarification
+MarcheEnergie o-- Ordre
+MarcheEnergie --> StrategieRepartition
+Ordre --> MembreCommunaute
+Ordre ..> Offre : convertit une offre manuelle
+Transaction --> Contrepartie : vendeur / acheteur
+Transaction --> Ordre : ordres associés
+Transaction --> Chemin : trajet
+ReseauElectrique o-- ZoneReseau
+ReseauElectrique o-- LigneElectrique
+LigneElectrique --> ZoneReseau : extrémités
+AgoraEnergie --> MarcheEnergie
+AgoraEnergie --> ReseauElectrique
+AgoraEnergie --> ReseauExterne
+AgoraEnergie --> Contrat : contrats
+AgoraEnergie *-- Compte : maintenance
+GestionnaireCommunaute --> AgoraEnergie
+GestionnaireCommunaute --> ReseauElectrique
+GestionnaireCommunaute --> FournisseurMeteo
+GestionnaireCommunaute --> Horloge
+GestionnaireCommunaute --> ResultatPas
+GestionnaireCommunaute ..> EcouteurSimulation : notifie
+ConsoleApp ..|> EcouteurSimulation
+ConsoleApp ..> GestionnaireCommunaute
+FenetrePrincipaleFX ..> GestionnaireCommunaute
+FenetrePrincipaleFX *-- PresentateurSimulation
+PresentateurSimulation ..> GestionnaireCommunaute
+PresentateurSimulation ..> Instantane : publie
+
+Main ..> GestionnaireCommunaute : assemble
+Main ..> AgoraEnergie
+Main ..> ConsoleApp : sélectionne
+Main ..> FenetrePrincipaleFX : sélectionne
+
+note bottom of Transaction
+  L'échange utilise Contrepartie pour traiter
+  uniformément membre, Agora et EDF.
+end note
+note bottom of FenetrePrincipaleFX
+  La fenêtre ne s'abonne pas directement au gestionnaire :
+  le présentateur publie des instantanés immuables.
+end note
+@enduml

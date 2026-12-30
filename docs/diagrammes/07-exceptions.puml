@@ -1,0 +1,55 @@
+@startuml
+title Exceptions métier
+top to bottom direction
+skinparam classAttributeIconSize 0
+skinparam packageStyle rectangle
+skinparam linetype ortho
+
+class Exception <<java>>
+class AgoraException {
+  + AgoraException(message)
+  + AgoraException(message, cause)
+}
+class CapaciteReseauDepasseeException {
+  - element: String
+  - fluxKwh: double
+  - capaciteKwh: double
+  + depassementKwh(): double
+}
+class ContratExpireException {
+  - idContrat: String
+  - instant: Instant
+}
+class OffreInvalideException
+class SoldeInsuffisantException {
+  - idContrepartie: String
+  - soldeActuel: Montant
+  - montantDemande: Montant
+  - seuilDecouvert: Montant
+}
+class ZoneReseau
+class LigneElectrique
+class Chemin
+class Contrat
+class Offre
+class Compte
+class Montant <<value object>>
+
+AgoraException --|> Exception
+CapaciteReseauDepasseeException --|> AgoraException
+ContratExpireException --|> AgoraException
+OffreInvalideException --|> AgoraException
+SoldeInsuffisantException --|> AgoraException
+CapaciteReseauDepasseeException ..> ZoneReseau : capacité dépassée
+CapaciteReseauDepasseeException ..> LigneElectrique : capacité dépassée
+CapaciteReseauDepasseeException ..> Chemin : capacité dépassée
+ContratExpireException ..> Contrat : validité
+OffreInvalideException ..> Offre : validation
+SoldeInsuffisantException ..> Compte : débit refusé
+SoldeInsuffisantException ..> Montant : détail financier
+
+note bottom of AgoraException
+  AgoraException hérite d'Exception : les erreurs métier
+  sont vérifiées et obligent l'appelant à les traiter.
+end note
+@enduml

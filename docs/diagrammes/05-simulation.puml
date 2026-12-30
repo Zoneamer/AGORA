@@ -1,0 +1,91 @@
+@startuml
+title Orchestration de la simulation
+left to right direction
+skinparam classAttributeIconSize 0
+skinparam packageStyle rectangle
+skinparam linetype ortho
+
+class GestionnaireCommunaute {
+  - agora: AgoraEnergie
+  - reseau: ReseauElectrique
+  - meteo: FournisseurMeteo
+  - horloge: Horloge
+  - indicateurs: IndicateursPerformance
+  - ecouteurs: List<EcouteurSimulation>
+  - alertes: List<AlerteReseau>
+  - historiqueTransactions: List<Transaction>
+  + executerPas(): ResultatPas
+  + lancerSimulation(nbPas): void
+  + ajouterEcouteur(ecouteur): void
+}
+class Horloge {
+  - debut: Instant
+  - pas: Duration
+  - courant: Instant
+  - numeroPas: int
+  + avancer(): void
+  + reinitialiser(): void
+}
+class IndicateursPerformance {
+  - productionTotaleKwh: double
+  - consommationTotaleKwh: double
+  - pertesTotalesKwh: double
+  - gainsReels: Map<MembreCommunaute, Montant>
+  + enregistrerPas(membres, transactions, instant): void
+  + economieCommunaute(): Montant
+}
+class ResultatPas <<record>> {
+  + numeroPas: int
+  + instant: Instant
+  + bilans: Map<MembreCommunaute, Double>
+  + transactions: List<Transaction>
+  + alertes: List<AlerteReseau>
+  + soldeMaintenance: Montant
+}
+class AlerteReseau <<record>> {
+  + type: TypeAlerte
+  + zone: ZoneReseau [0..1]
+  + instant: Instant
+  + message: String
+}
+enum TypeAlerte {
+  SURCHARGE
+  PANNE_EQUIPEMENT
+  CONTRAT_DEFAUT
+}
+interface EcouteurSimulation {
+  + pasTermine(resultat): void
+  + simulationTerminee(): void
+}
+class AgoraEnergie
+class ReseauElectrique
+interface FournisseurMeteo
+class Transaction
+class MembreCommunaute
+class ZoneReseau
+class Montant <<value object>>
+
+GestionnaireCommunaute --> "1" AgoraEnergie
+GestionnaireCommunaute --> "1" ReseauElectrique
+GestionnaireCommunaute --> "1" FournisseurMeteo
+GestionnaireCommunaute --> "1" Horloge
+GestionnaireCommunaute --> "1" IndicateursPerformance
+GestionnaireCommunaute "1" o-- "0..*" EcouteurSimulation : notifie
+GestionnaireCommunaute "1" o-- "0..*" AlerteReseau : conserve
+GestionnaireCommunaute "1" --> "0..*" Transaction : historique
+GestionnaireCommunaute ..> ResultatPas : construit à chaque pas
+ResultatPas "0..*" --> "0..*" Transaction
+ResultatPas "0..*" --> "0..*" AlerteReseau
+ResultatPas "0..*" --> "0..*" MembreCommunaute : bilans
+AlerteReseau --> TypeAlerte
+AlerteReseau --> ZoneReseau
+IndicateursPerformance ..> MembreCommunaute
+IndicateursPerformance ..> Transaction
+IndicateursPerformance ..> Montant
+
+note bottom of GestionnaireCommunaute
+  Un pas suit l'ordre : remise à zéro du réseau,
+  météo, bilans et ordres, répartition, alertes,
+  indicateurs, notification, puis avance de l'horloge.
+end note
+@enduml

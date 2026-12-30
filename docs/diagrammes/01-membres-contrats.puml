@@ -1,0 +1,127 @@
+@startuml
+title Membres, comptes, offres et contrats
+left to right direction
+skinparam classAttributeIconSize 0
+skinparam packageStyle rectangle
+skinparam linetype ortho
+
+package "commun" {
+  interface Contrepartie
+  interface Negociable
+  class Montant <<value object>>
+  class Offre <<immutable>> {
+    - type: TypeOrdre
+    - quantiteKwh: double
+    - prixLimite: Montant
+  }
+  enum TypeOrdre {
+    OFFRE
+    DEMANDE
+  }
+}
+package "membre" {
+  abstract class MembreCommunaute {
+    - id: String
+    - nom: String
+    - offresEnAttente: List<Offre>
+    - offresAcceptees: List<Offre>
+    - contrat: Contrat [0..1]
+    - zone: ZoneReseau [0..1]
+    + bilanNet(conditions, pas): double
+    + proposerOffre(offre): void
+  }
+  class ProsommateurResidentiel {
+    - nombreOccupants: int
+    + volumeMaxParPasKwh(): double
+  }
+  class ProsommateurProfessionnel {
+    - secteurActivite: String
+    - volumeMaxKwh: double
+    + volumeMaxParPasKwh(): double
+  }
+  class Compte {
+    - proprietaireId: String
+    - solde: Montant
+    - seuilDecouvert: Montant
+    + crediter(montant): void
+    + debiter(montant): void
+  }
+  class Historique {
+    - releves: List<Releve>
+    + enregistrer(instant, production, consommation): void
+  }
+  class "Historique.Releve" as Releve <<record>> {
+    + instant: Instant
+    + productionKwh: double
+    + consommationKwh: double
+  }
+}
+package "contrat" {
+  class Contrat {
+    - id: String
+    - dateDebut: Instant
+    - dateFin: Instant
+    - membre: MembreCommunaute
+    - tarif: StrategieTarification
+    + estValide(instant): boolean
+    + facturer(transaction): Montant
+  }
+  interface StrategieTarification {
+    + prixVente(instant): Montant
+    + prixAchat(instant): Montant
+    + actualiserMarche(offre, demande, instant): void
+    + enregistrerPropositionManuelle(type, prix): void
+  }
+  class PrixFixe {
+    - prixVente: Montant
+    - prixAchat: Montant
+  }
+  class PrixDynamique {
+    - prixVenteBase: Montant
+    - margeAgora: Montant
+    - tensionCourante: double
+  }
+  class Enchere {
+    - plancher: Montant
+    - plafond: Montant
+    - meilleureVente: Montant
+    - meilleurAchat: Montant
+  }
+}
+package "reseau" {
+  class ZoneReseau
+}
+package "marche" {
+  class Transaction
+}
+
+MembreCommunaute <|-- ProsommateurResidentiel
+MembreCommunaute <|-- ProsommateurProfessionnel
+MembreCommunaute ..|> Contrepartie
+MembreCommunaute ..|> Negociable
+MembreCommunaute "1" *-- "1" Compte : compte
+MembreCommunaute "1" *-- "1" Historique : historique
+Historique "1" *-- "0..*" Releve : relevés
+MembreCommunaute "1" o-- "0..*" Offre : offres en attente / acceptées
+MembreCommunaute "1" -- "0..1" Contrat : contrat
+ZoneReseau "1" -- "0..*" MembreCommunaute : membres / zone
+Contrat "0..*" --> "1" StrategieTarification : délègue le calcul des prix
+PrixFixe ..|> StrategieTarification
+PrixDynamique ..|> StrategieTarification
+Enchere ..|> StrategieTarification
+Offre --> TypeOrdre
+Offre --> Montant : prix limite
+Compte --> Montant : solde et seuil
+Contrat ..> Transaction : facture
+Contrat ..> Montant
+
+note bottom of MembreCommunaute
+  Compte et Historique sont créés par le membre.
+  Le membre conserve deux listes d'équipements
+  (standard et stockage), détaillées dans 02-equipements.
+end note
+note bottom of Contrat
+  Une même instance de stratégie tarifaire peut être
+  référencée par plusieurs contrats : association, pas composition.
+end note
+@enduml

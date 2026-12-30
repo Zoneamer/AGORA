@@ -1,0 +1,97 @@
+@startuml
+title Marché de l'énergie — ordres, stratégies et transactions
+left to right direction
+skinparam classAttributeIconSize 0
+skinparam packageStyle rectangle
+skinparam linetype ortho
+
+class MarcheEnergie {
+  - strategie: StrategieRepartition
+  - offres: List<Ordre>
+  - demandes: List<Ordre>
+  + publier(ordre): void
+  + apparier(zone): List<Transaction>
+  + apparierInterZones(reseau): List<Transaction>
+  + viderCarnet(): void
+  + changerStrategie(strategie): void
+}
+class Ordre {
+  - id: String
+  - type: TypeOrdre
+  - quantiteInitialeKwh: double
+  - quantiteRestanteKwh: double
+  - prixLimite: Montant
+  - instant: Instant
+  + consommer(kwh): void
+  + restituer(kwh): void
+}
+class Transaction {
+  - id: String
+  - quantiteInjectee: double
+  - quantiteLivree: double
+  - statut: StatutTransaction
+  - montantPaye: Montant
+  - montantRecu: Montant
+  + accepter(): void
+  + executer(): void
+  + annuler(): void
+  + rejeterReseau(): void
+}
+interface StrategieRepartition {
+  + repartir(offres, demandes, reseau): List<Transaction>
+  + nom(): String
+}
+class ProximiteMinPertes
+class Equitable
+class Proportionnelle
+class Appariements <<utility>>
+class "Appariements.Liaison" as Liaison <<record>> {
+  + tauxPerte: double
+  + chemin: Chemin
+}
+enum TypeOrdre {
+  OFFRE
+  DEMANDE
+}
+enum StatutTransaction {
+  PROPOSEE
+  ACCEPTEE
+  EXECUTEE
+  ANNULEE
+  REJETEE_RESEAU
+}
+interface Contrepartie
+class MembreCommunaute
+class Montant <<value object>>
+class ReseauElectrique
+class ZoneReseau
+class Chemin
+
+ProximiteMinPertes ..|> StrategieRepartition
+Equitable ..|> StrategieRepartition
+Proportionnelle ..|> StrategieRepartition
+MarcheEnergie "1" o-- "0..*" Ordre : carnet temporaire
+MarcheEnergie --> "1" StrategieRepartition : stratégie courante
+Ordre "0..*" --> "1" MembreCommunaute : passé par
+Ordre --> TypeOrdre
+Ordre --> Montant : prix limite
+Transaction "0..*" --> "1" Contrepartie : vendeur
+Transaction "0..*" --> "1" Contrepartie : acheteur
+Transaction "0..*" --> "0..1" Ordre : ordre d'offre
+Transaction "0..*" --> "0..1" Ordre : ordre de demande
+Transaction "0..*" --> "0..1" Chemin : trajet inter-zone
+Transaction --> StatutTransaction
+Transaction --> Montant : règlement
+StrategieRepartition ..> Appariements : utilise
+Appariements ..> Ordre : consomme les quantités
+Appariements ..> Transaction : crée
+Appariements ..> ReseauElectrique : recherche les chemins
+Appariements ..> Liaison
+Liaison --> Chemin
+
+note bottom of Transaction
+  Un ordre d'offre ou de demande peut être absent lorsque
+  Agora ou le réseau externe joue ce rôle de contrepartie.
+  Les prix sont calculés hors du package marché par Agora/Contrat.
+end note
+@enduml

@@ -1,0 +1,89 @@
+@startuml
+title Réseau électrique et météo
+left to right direction
+skinparam classAttributeIconSize 0
+skinparam packageStyle rectangle
+skinparam linetype ortho
+
+class ReseauElectrique {
+  - zones: List<ZoneReseau>
+  - lignes: List<LigneElectrique>
+  + ajouterZone(zone): void
+  + ajouterLigne(ligne): void
+  + cheminEntre(depart, arrivee): Optional<Chemin>
+  + reinitialiserPas(): void
+}
+class ZoneReseau {
+  - id: String
+  - capaciteTransformateurKw: double
+  - tauxPerteLocal: double
+  - fluxPasKwh: double
+  - conditions: ConditionsEnvironnementales
+  + ajouterMembre(membre): void
+  + accepterFlux(kwh, duree): void
+}
+class LigneElectrique {
+  - id: String
+  - longueurKm: double
+  - capaciteKw: double
+  - pertesParKm: double
+  - fluxPasKwh: double
+  + tauxPerte(): double
+  + accepter(kwh, duree): void
+}
+class Chemin {
+  - depart: ZoneReseau
+  - arrivee: ZoneReseau
+  - lignes: List<LigneElectrique>
+  + tauxPerte(): double
+  + energieLivree(kwh): double
+  + accepter(kwh, duree): void
+}
+class ConditionsEnvironnementales <<record>> {
+  + ensoleillement: double
+  + vitesseVent: double
+  + temperature: double
+  + instant: Instant
+}
+interface FournisseurMeteo {
+  + conditionsPour(zone, instant): ConditionsEnvironnementales
+}
+class MeteoSimulee
+class MeteoFichier {
+  - releves: Map<String, NavigableMap<Instant, ConditionsEnvironnementales>>
+}
+class ReseauExterne {
+  - id: String
+  - encaisse: Montant
+  + peutFournir(kwh): boolean
+}
+interface Contrepartie
+class MembreCommunaute
+class Montant <<value object>>
+
+MeteoSimulee ..|> FournisseurMeteo
+MeteoFichier ..|> FournisseurMeteo
+ReseauExterne ..|> Contrepartie
+ReseauElectrique "1" o-- "0..*" ZoneReseau : sommets
+ReseauElectrique "1" o-- "0..*" LigneElectrique : arêtes
+LigneElectrique "0..*" --> "1" ZoneReseau : zoneA
+LigneElectrique "0..*" --> "1" ZoneReseau : zoneB
+Chemin "0..*" --> "1" ZoneReseau : départ
+Chemin "0..*" --> "1" ZoneReseau : arrivée
+Chemin "0..*" o-- "0..*" LigneElectrique : lignes parcourues
+ZoneReseau "0..*" --> "0..1" ConditionsEnvironnementales : météo du pas
+FournisseurMeteo ..> ZoneReseau : fournit une météo locale
+FournisseurMeteo ..> ConditionsEnvironnementales : produit
+ZoneReseau "1" -- "0..*" MembreCommunaute : membres / zone
+ReseauExterne ..> Montant
+
+note bottom of ReseauElectrique
+  Les zones sont les nœuds et les lignes les arêtes.
+  Le réseau construit un Chemin minimisant les pertes;
+  les lignes ne sont pas les propriétaires des zones.
+end note
+note bottom of ReseauExterne
+  EDF est une contrepartie financière à capacité illimitée,
+  pas un nœud du graphe électrique.
+end note
+@enduml

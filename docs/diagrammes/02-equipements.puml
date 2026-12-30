@@ -1,0 +1,112 @@
+@startuml
+title Hiérarchie des équipements
+top to bottom direction
+skinparam classAttributeIconSize 0
+skinparam packageStyle rectangle
+skinparam linetype ortho
+
+abstract class Equipement {
+  - id: String
+  - puissanceNominale: double
+  + bilan(conditions, duree): double
+}
+abstract class EquipementProducteur
+abstract class EquipementConsommateur
+abstract class EquipementStockage {
+  - capaciteKwh: double
+  - niveauKwh: double
+  - rendement: double
+  + arbitrer(bilan, conditions, duree): double
+  + stocker(kwh, duree): double
+  + destocker(kwh, duree): double
+}
+class Eolienne {
+  - vitesseDemarrage: double
+  - vitesseNominale: double
+  - vitesseCoupure: double
+}
+class PanneauSolaire {
+  - surfaceM2: double
+  - rendement: double
+}
+class ConsommateurPassif {
+  - facteurCharge: double
+}
+abstract class ApplianceProgrammable {
+  - actif: boolean
+  - debutProgramme: Instant
+  - dureeCycle: Duration
+  + reprogrammerSelonPrix(prix, seuil, decalage): boolean
+}
+class ChauffeEau {
+  - capaciteLitres: double
+  - temperatureActuelle: double
+  - temperatureCible: double
+}
+class LaveLinge {
+  - cyclesRealises: int
+}
+class BatterieDomestique {
+  - cyclesEquivalents: double
+  - cyclesMax: int
+  + etatSante(): double
+}
+class VehiculeElectriqueV2G {
+  - heureRetour: LocalTime
+  - heureDepart: LocalTime
+  - niveauMinimumKwh: double
+  - v2gAutorise: boolean
+  + estBranche(instant): boolean
+}
+
+interface Producteur {
+  + produireEnergie(conditions, duree): double
+  + capaciteProduction(conditions): double
+}
+interface Consommateur {
+  + consommerEnergie(conditions, duree): double
+  + besoinEnergie(conditions, duree): double
+}
+interface Stockable {
+  + stocker(kwh, duree): double
+  + destocker(kwh, duree): double
+  + niveauStock(): double
+  + capaciteStockage(): double
+  + etatDeCharge(): double
+}
+interface Pilotable {
+  + activer(): void
+  + desactiver(): void
+  + estActif(): boolean
+  + reprogrammer(instant): void
+}
+class ConditionsEnvironnementales <<record>>
+class MembreCommunaute <<dans 01-membres-contrats>>
+
+Equipement <|-- EquipementProducteur
+Equipement <|-- EquipementConsommateur
+Equipement <|-- EquipementStockage
+EquipementProducteur <|-- Eolienne
+EquipementProducteur <|-- PanneauSolaire
+EquipementConsommateur <|-- ConsommateurPassif
+EquipementConsommateur <|-- ApplianceProgrammable
+ApplianceProgrammable <|-- ChauffeEau
+ApplianceProgrammable <|-- LaveLinge
+EquipementStockage <|-- BatterieDomestique
+EquipementStockage <|-- VehiculeElectriqueV2G
+EquipementProducteur ..|> Producteur
+EquipementConsommateur ..|> Consommateur
+EquipementStockage ..|> Producteur
+EquipementStockage ..|> Consommateur
+EquipementStockage ..|> Stockable
+ApplianceProgrammable ..|> Pilotable
+VehiculeElectriqueV2G ..|> Pilotable
+MembreCommunaute "1" o-- "0..*" Equipement : possède
+Equipement ..> ConditionsEnvironnementales : bilan dépend des conditions
+
+note right of EquipementStockage
+  Un stockage n'est pas seulement un producteur
+  ou un consommateur : il implémente les deux
+  interfaces et arbitre le bilan résiduel du membre.
+end note
+@enduml

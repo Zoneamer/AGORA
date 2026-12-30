@@ -1,0 +1,108 @@
+@startuml
+title Point d'entrée, CLI et interface JavaFX
+left to right direction
+skinparam classAttributeIconSize 0
+skinparam packageStyle rectangle
+skinparam linetype ortho
+
+package "fr.ensta.agora" {
+  class Main <<point d'entrée>>
+}
+package "simulation" {
+  class GestionnaireCommunaute
+  interface EcouteurSimulation
+  class ResultatPas <<record>>
+}
+package "ui.cli" {
+  class ConsoleApp {
+    - gestionnaire: GestionnaireCommunaute
+    - reseau: ReseauElectrique
+    - agora: AgoraEnergie
+    - entree: Scanner
+    - sortie: PrintStream
+    + demarrer(): void
+    + pasTermine(resultat): void
+  }
+}
+package "ui.gui" {
+  class FenetrePrincipaleFX
+  class PresentateurSimulation {
+    - gestionnaire: GestionnaireCommunaute
+    - reseau: ReseauElectrique
+    - agora: AgoraEnergie
+    + unPas(): void
+    + demarrer(): void
+    + arreter(): void
+  }
+  class Instantane <<record>>
+  class "Instantane.VueZone" as VueZone <<record>>
+  class "Instantane.VueLigne" as VueLigne <<record>>
+  class "Instantane.VueMembre" as VueMembre <<record>>
+  class "Instantane.VueTransaction" as VueTransaction <<record>>
+  class "Instantane.VueOrdre" as VueOrdre <<record>>
+  class "Instantane.VueAlerte" as VueAlerte <<record>>
+  class "Instantane.VueIndicateurs" as VueIndicateurs <<record>>
+  class BarreCommandes
+  class PanneauIndicateurs
+  class PanneauMarche
+  class VueReseau
+  class I18n <<utility>>
+  class Formats <<utility>>
+}
+package "domaine" {
+  class AgoraEnergie
+  class ReseauElectrique
+}
+class "javafx.application.Application" as FxApplication <<JavaFX>>
+class "javafx.scene.layout.HBox" as FxHBox <<JavaFX>>
+class "javafx.scene.layout.VBox" as FxVBox <<JavaFX>>
+class "javafx.scene.control.TabPane" as FxTabPane <<JavaFX>>
+class "javafx.scene.layout.Pane" as FxPane <<JavaFX>>
+
+FenetrePrincipaleFX --|> FxApplication
+BarreCommandes --|> FxHBox
+PanneauIndicateurs --|> FxVBox
+PanneauMarche --|> FxTabPane
+VueReseau --|> FxPane
+ConsoleApp ..|> EcouteurSimulation
+GestionnaireCommunaute ..> EcouteurSimulation : notifie
+ConsoleApp ..> GestionnaireCommunaute
+ConsoleApp ..> ReseauElectrique
+ConsoleApp ..> AgoraEnergie
+ConsoleApp ..> ResultatPas
+FenetrePrincipaleFX *-- PresentateurSimulation
+FenetrePrincipaleFX *-- BarreCommandes
+FenetrePrincipaleFX *-- PanneauIndicateurs
+FenetrePrincipaleFX *-- PanneauMarche
+FenetrePrincipaleFX *-- VueReseau
+PresentateurSimulation ..> GestionnaireCommunaute
+PresentateurSimulation ..> ReseauElectrique
+PresentateurSimulation ..> AgoraEnergie
+PresentateurSimulation ..> Instantane : publie
+BarreCommandes ..> PresentateurSimulation : commandes
+BarreCommandes ..> Instantane : affiche
+PanneauIndicateurs ..> Instantane : affiche
+PanneauMarche ..> Instantane : affiche
+VueReseau ..> Instantane : affiche
+Instantane *-- "0..*" VueZone
+Instantane *-- "0..*" VueLigne
+Instantane *-- "0..*" VueMembre
+Instantane *-- "0..*" VueTransaction
+Instantane *-- "0..*" VueOrdre
+Instantane *-- "0..*" VueAlerte
+Instantane *-- "1" VueIndicateurs
+BarreCommandes ..> I18n
+PanneauIndicateurs ..> Formats
+PanneauMarche ..> Formats
+VueReseau ..> Formats
+
+Main ..> ConsoleApp : mode CLI
+Main ..> FenetrePrincipaleFX : mode GUI
+Main ..> GestionnaireCommunaute : assemble le domaine
+
+note bottom of ConsoleApp
+  ConsoleApp est le seul adaptateur qui implémente
+  EcouteurSimulation. La fenêtre reçoit les instantanés
+  via PresentateurSimulation, sans observer le domaine.
+end note
+@enduml

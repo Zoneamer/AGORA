@@ -12,7 +12,7 @@ import java.util.Objects;
  * (chauffe-eau, lave-linge). Un cycle dure dureeCycle à partir de debutProgramme.
  * Le membre (ou Agora) peut le reprogrammer pour consommer quand l'énergie est abondante
  * ou moins chère, avant de devoir acheter.
- * Abstraite : seuls ChauffeEau et LaveLinge existent réellement.
+ * Abstraite.
  */
 public abstract class ApplianceProgrammable extends EquipementConsommateur implements Pilotable {
 
