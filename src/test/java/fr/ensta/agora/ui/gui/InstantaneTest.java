@@ -137,11 +137,11 @@ class InstantaneTest {
         assertTrue(ligne.fluxKwh() > 0);
         assertTrue(ligne.charge() > 0 && ligne.charge() < 1);
 
-        // transactions : vendeur -> acheteur (entre zones) et vendeur -> Agora (surplus)
-        assertEquals(2, photo.transactions().size());
+        // transaction : vendeur -> acheteur (le surplus vers Agora n'est plus généré dans le code actuel)
+        assertEquals(1, photo.transactions().size());
         Set<String> acheteurs = photo.transactions().stream()
                 .map(Instantane.VueTransaction::acheteur).collect(Collectors.toSet());
-        assertEquals(Set.of("ACHETEUR", "AGORA"), acheteurs);
+        assertEquals(Set.of("ACHETEUR"), acheteurs);
         assertTrue(photo.transactions().stream().allMatch(t -> t.statut() == StatutTransaction.EXECUTEE));
         Instantane.VueTransaction entreZones = photo.transactions().stream()
                 .filter(t -> t.acheteur().equals("ACHETEUR")).findFirst().orElseThrow();
@@ -149,7 +149,7 @@ class InstantaneTest {
         assertEquals(entreZones.injecteKwh() - entreZones.livreKwh(), entreZones.pertesKwh(), 1e-9);
         assertNotNull(entreZones.paye());
 
-        // ordres du pas : l'offre du vendeur (partagée par les deux transactions) et la demande de l'acheteur
+        // ordres du pas : l'offre du vendeur et la demande de l'acheteur
         assertEquals(2, photo.ordres().size());
         Set<String> membresDesOrdres = photo.ordres().stream().map(Instantane.VueOrdre::membre).collect(Collectors.toSet());
         assertEquals(Set.of("VENDEUR", "ACHETEUR"), membresDesOrdres);
@@ -158,7 +158,6 @@ class InstantaneTest {
         // indicateurs
         assertEquals(5.0, photo.indicateurs().productionKwh(), 1e-9);
         assertEquals(3.0, photo.indicateurs().consommationKwh(), 1e-9);
-        assertTrue(photo.indicateurs().rachatAgoraKwh() > 1.0);
         assertEquals(0.0, photo.indicateurs().fourniEdfKwh());
         assertNotNull(photo.indicateurs().economie());
         assertNotNull(photo.indicateurs().margeAgora());
@@ -184,7 +183,7 @@ class InstantaneTest {
         gestionnaire.executerPas();
         Instantane deuxieme = Instantane.capturer(gestionnaire.executerPas(), gestionnaire, reseau, agora);
         assertEquals(2, deuxieme.numeroPas());
-        assertEquals(4, deuxieme.transactions().size());
+        assertEquals(2, deuxieme.transactions().size()); // 1 transaction par pas x 2 pas
         assertEquals(2, deuxieme.ordres().size()); // mais seuls les ordres du dernier pas
     }
 

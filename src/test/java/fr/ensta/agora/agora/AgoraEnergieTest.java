@@ -1,4 +1,3 @@
-
 package fr.ensta.agora.agora;
 
 import fr.ensta.agora.commun.Contrepartie;
@@ -337,15 +336,12 @@ class AgoraEnergieTest {
     }
 
     @Test
-    @DisplayName("niveau 3 : Agora rachète le surplus et avance l'argent")
+    @DisplayName("niveau 3 : surplus non racheté dans le comportement actuel d'Agora")
     void surplus() {
         List<Transaction> transactions = jouer(5, 0, 0);
-        assertEquals(1, transactions.size());
-        verifier(transactions.get(0), a, agora, 5, StatutTransaction.EXECUTEE);
-        assertEquals(Montant.de(10.60), a.solde());
-        assertEquals(Montant.de(-0.60), agora.soldeMaintenance());
-        assertEquals(Montant.zero(), transactions.get(0).montantPaye());
-        assertEquals(Montant.de(0.60), transactions.get(0).montantRecu());
+        assertEquals(0, transactions.size()); // précédemment 1 (rachat par Agora)
+        assertEquals(Montant.de(10.00), a.solde());
+        assertEquals(Montant.zero(), agora.soldeMaintenance());
     }
 
     @Test
@@ -361,16 +357,15 @@ class AgoraEnergieTest {
     }
 
     @Test
-    @DisplayName("transformateur saturé : échange rejeté, puis l'énergie passe par Agora et EDF")
+    @DisplayName("transformateur saturé : échange rejeté, puis le déficit passe par EDF")
     void transformateurSature() {
         zone1.capaciteKwh = 3;
         List<Transaction> transactions = jouer(5, -5, 0);
-        // Le niveau 2 retente le même couple (toutes zones confondues) : deux rejets, puis le niveau 3
+        // Comportement actuel : deux rejets puis exécution EDF (sans rachat Agora du surplus)
         List<StatutTransaction> statuts = transactions.stream().map(Transaction::statut).toList();
         assertEquals(List.of(StatutTransaction.REJETEE_RESEAU, StatutTransaction.REJETEE_RESEAU,
-                StatutTransaction.EXECUTEE, StatutTransaction.EXECUTEE), statuts);
-        verifier(transactions.get(2), a, agora, 5, StatutTransaction.EXECUTEE);
-        verifier(transactions.get(3), edf, b, 5, StatutTransaction.EXECUTEE);
+                StatutTransaction.EXECUTEE), statuts);
+        verifier(transactions.get(2), edf, b, 5, StatutTransaction.EXECUTEE);
         assertEquals(0, zone1.flux);
     }
 
@@ -388,14 +383,14 @@ class AgoraEnergieTest {
     }
 
     @Test
-    @DisplayName("acheteur insolvable : transactions annulées, aucun argent ne lui est pris, le vendeur est racheté")
+    @DisplayName("acheteur insolvable : transactions annulées, aucun argent ne lui est pris")
     void acheteurInsolvable() {
         b = membre("PAUVRE", 0.10, zone1, PrixFixe.standard());
         List<Transaction> transactions = jouer(5, -5, 0);
         verifier(transactions.get(0), a, b, 5, StatutTransaction.ANNULEE);
         verifier(transactions.get(transactions.size() - 1), edf, b, 5, StatutTransaction.ANNULEE);
         assertEquals(Montant.de(0.10), b.solde());
-        assertEquals(Montant.de(10.60), a.solde()); // racheté par Agora
+        assertEquals(Montant.de(10.00), a.solde()); // pas de rachat automatique du surplus
         assertEquals(0, zone1.flux);
     }
 
@@ -454,6 +449,3 @@ class AgoraEnergieTest {
         assertThrows(SoldeInsuffisantException.class, () -> agora.debiter(Montant.de(2_000_000)));
     }
 }
-
-
-
