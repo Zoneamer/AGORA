@@ -5,6 +5,7 @@ import fr.ensta.agora.reseau.ReseauElectrique;
 import fr.ensta.agora.reseau.ZoneReseau;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -68,6 +69,25 @@ final class Appariements {
         demande.consommer(livre);
         return new Transaction(offre.membre(), demande.membre(), offre, demande, injecte, livre,
                 liaison.chemin(), instant);
+    }
+
+    /**
+     * Demandes qu'au moins une offre non soldée peut réellement servir (même membre, prix incompatible,
+     * zone inconnue ou non reliée les écartent). Les stratégies de partage calculent leurs parts sur ces
+     * demandes seulement : une demande inatteignable ne doit pas « réserver » une part de l'énergie disponible
+     * au détriment des demandes qui, elles, peuvent être servies.
+     */
+    static List<Ordre> demandesServables(List<Ordre> offres, List<Ordre> demandes, ReseauElectrique reseau) {
+        List<Ordre> servables = new ArrayList<>();
+        for (Ordre demande : demandes) {
+            for (Ordre offre : offres) {
+                if (!offre.estSolde() && liaison(offre, demande, reseau).isPresent()) {
+                    servables.add(demande);
+                    break;
+                }
+            }
+        }
+        return servables;
     }
 
     /**
